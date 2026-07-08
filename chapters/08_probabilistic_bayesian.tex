@@ -1,0 +1,970 @@
+\chapter{Probabilistic and Bayesian Machine Learning}
+\label{ch:bayesian}
+
+Most of the machine learning we have met so far produces a single answer: a
+weight vector, a decision boundary, a predicted label. Probabilistic machine
+learning takes a different stance. It treats the unknowns---parameters, latent
+structure, future observations---as random variables, and it reasons about them
+with the calculus of probability. The payoff is that we no longer report a bare
+point estimate; we report a distribution that quantifies how much we know and
+how much we do not. This chapter develops that worldview and the computational
+machinery that makes it practical.
+
+We begin with the Bayesian recipe itself and the philosophical contrast with
+frequentist inference. We then study conjugate priors, which let us update
+beliefs in closed form, before turning to probabilistic graphical models, the
+language for expressing structured joint distributions. From there we build the
+central algorithms: Expectation--Maximization, Hidden Markov Models, Kalman
+filters, Markov Chain Monte Carlo, variational inference, and Gaussian
+processes. We close with a pointer to Bayesian deep learning. Throughout, the
+recurring theme is a single equation---Bayes' rule---and the recurring
+obstacle is a single integral---the evidence---whose intractability motivates
+almost every approximate method in the chapter.
+
+\section{The Bayesian Worldview}
+\label{sec:bayesian-worldview}
+
+\subsection{Prior, Likelihood, Posterior}
+
+Suppose we have a model with parameters $\theta$ and we observe data
+$\mathcal{D}$. The Bayesian treats $\theta$ as a random variable with a
+\emph{prior} distribution $p(\theta)$ that encodes what we believe before
+seeing data. The \emph{likelihood} $p(\mathcal{D} \mid \theta)$ describes how
+probable the observed data are under each setting of $\theta$. Bayes' rule
+combines them into the \emph{posterior}:
+\begin{equation}
+p(\theta \mid \mathcal{D})
+  = \frac{p(\mathcal{D} \mid \theta)\, p(\theta)}{p(\mathcal{D})},
+  \qquad
+  p(\mathcal{D}) = \int p(\mathcal{D} \mid \theta)\, p(\theta)\, d\theta .
+  \label{eq:bayes-rule}
+\end{equation}
+The denominator $p(\mathcal{D})$ is the \emph{evidence} or \emph{marginal
+likelihood}: the probability of the data averaged over all parameter values. It
+is a normalizing constant with respect to $\theta$, but as we will see
+repeatedly it is also the source of most computational pain.
+
+\begin{keyidea}
+Bayesian inference is nothing more than the disciplined application of
+Equation~\eqref{eq:bayes-rule}. Everything else in this chapter---conjugacy,
+MCMC, variational inference---is either a special case where the posterior is
+available in closed form, or an approximation for the far more common case
+where it is not.
+\end{keyidea}
+
+\begin{definition}[Posterior distribution]
+Given a prior $p(\theta)$ and likelihood $p(\mathcal{D}\mid\theta)$, the
+posterior $p(\theta\mid\mathcal{D})$ is the conditional distribution of the
+parameters given the observed data. It represents our complete state of
+knowledge about $\theta$ after seeing $\mathcal{D}$.
+\end{definition}
+
+A useful shorthand is the proportionality form, which drops the constant
+evidence:
+\begin{equation}
+p(\theta \mid \mathcal{D}) \;\propto\; p(\mathcal{D}\mid\theta)\, p(\theta),
+\qquad \text{posterior} \propto \text{likelihood} \times \text{prior}.
+\end{equation}
+Whenever we can recognize the right-hand side as an unnormalized version of a
+known distribution, we get the posterior for free.
+
+\subsection{The Predictive Distribution}
+
+We rarely care about $\theta$ for its own sake; we care about predicting a new
+observation $x_\star$. The Bayesian answer integrates over our uncertainty
+about $\theta$ rather than plugging in a single estimate:
+\begin{equation}
+p(x_\star \mid \mathcal{D})
+  = \int p(x_\star \mid \theta)\, p(\theta \mid \mathcal{D})\, d\theta .
+  \label{eq:posterior-predictive}
+\end{equation}
+This \emph{posterior predictive} averages the model's predictions weighted by
+how plausible each $\theta$ is given the data. Contrast it with the ``plug-in''
+predictive $p(x_\star \mid \hat\theta)$ that a maximum-likelihood practitioner
+would use. The plug-in version ignores parameter uncertainty and is
+systematically overconfident, especially when data are scarce.
+
+\begin{remark}
+Before any data arrive we also have a \emph{prior predictive}
+$p(x_\star) = \int p(x_\star\mid\theta)p(\theta)\,d\theta$, which equals the
+evidence for a single hypothetical observation. Checking whether the prior
+predictive generates plausible data is a valuable sanity check on a model, a
+practice known as prior predictive checking.
+\end{remark}
+
+\subsection{Bayesian versus Frequentist}
+
+The frequentist and Bayesian schools disagree about what probability
+\emph{means} and, consequently, about what is random.
+
+\begin{itemize}
+  \item The \textbf{frequentist} views probability as a long-run frequency over
+  hypothetical repeated experiments. Parameters $\theta$ are fixed but unknown
+  constants; the data are random. Inference produces estimators
+  $\hat\theta(\mathcal{D})$ and confidence intervals whose coverage is a
+  statement about the procedure, not about $\theta$.
+  \item The \textbf{Bayesian} views probability as a degree of belief.
+  Parameters are random variables; once data are observed they are fixed.
+  Inference produces a posterior, and a $95\%$ \emph{credible interval}
+  genuinely satisfies $\Prob(\theta \in [a,b] \mid \mathcal{D}) = 0.95$.
+\end{itemize}
+
+\begin{example}[Coverage versus credibility]
+A frequentist $95\%$ confidence interval $[a,b]$ means: if we repeated the
+experiment many times and recomputed the interval each time, about $95\%$ of
+those intervals would contain the true $\theta$. It says nothing about the one
+interval in hand. A Bayesian $95\%$ credible interval says the posterior
+assigns probability $0.95$ to $\theta$ lying inside it. Students routinely
+misinterpret confidence intervals as credible intervals; only the Bayesian
+statement licenses ``there is a $95\%$ chance $\theta$ is in here.''
+\end{example}
+
+The maximum a posteriori (MAP) estimate,
+$\hat\theta_{\text{MAP}} = \argmax_\theta p(\theta\mid\mathcal{D})$, is a bridge
+between the camps: it is a point estimate like the frequentist's, but it
+incorporates the prior. With a flat prior it coincides with maximum likelihood.
+Regularized estimators are often MAP estimates in disguise---ridge regression
+is MAP under a Gaussian prior on the weights, and the lasso is MAP under a
+Laplace prior.
+
+\section{Conjugate Priors}
+\label{sec:conjugate}
+
+Equation~\eqref{eq:bayes-rule} is easy to write and usually hard to evaluate,
+because of the evidence integral. A \emph{conjugate prior} sidesteps the
+problem by being algebraically compatible with the likelihood.
+
+\begin{definition}[Conjugate prior]
+A prior $p(\theta)$ is \emph{conjugate} to a likelihood
+$p(\mathcal{D}\mid\theta)$ if the resulting posterior
+$p(\theta\mid\mathcal{D})$ belongs to the same parametric family as the prior.
+The prior and posterior differ only in their parameters, which update in closed
+form.
+\end{definition}
+
+Conjugacy is a property of the pair, not the prior alone. Every distribution in
+the \emph{exponential family} has a conjugate prior, which is why the same few
+families reappear constantly.
+
+\subsection{Beta--Bernoulli}
+
+Consider $n$ coin flips with unknown success probability $\theta \in [0,1]$.
+Each flip is $\text{Bernoulli}(\theta)$, and with $k$ successes the likelihood
+is $\theta^k (1-\theta)^{n-k}$. The Beta distribution is conjugate:
+\begin{equation}
+p(\theta) = \text{Beta}(\theta \mid a, b)
+  = \frac{\theta^{a-1}(1-\theta)^{b-1}}{B(a,b)},
+\end{equation}
+where $B(a,b)$ is the Beta function. Multiplying,
+\begin{equation}
+p(\theta\mid\mathcal{D}) \propto
+  \theta^{k}(1-\theta)^{n-k}\,\theta^{a-1}(1-\theta)^{b-1}
+  = \theta^{a+k-1}(1-\theta)^{b+n-k-1},
+\end{equation}
+which we recognize as $\text{Beta}(a+k,\; b + n - k)$.
+
+\begin{example}[Updating a coin's bias]
+Start with a uniform prior $\text{Beta}(1,1)$, expressing total ignorance.
+Observe $n=10$ flips with $k=7$ heads. The posterior is
+$\text{Beta}(1+7,\,1+3) = \text{Beta}(8,4)$, whose mean is
+$8/12 \approx 0.667$. The prior parameters $a,b$ act like \emph{pseudo-counts}:
+$a-1$ imagined successes and $b-1$ imagined failures observed before the real
+data. A strong prior $\text{Beta}(50,50)$ would pull the posterior mean back
+toward $0.5$, reflecting genuine prior conviction that the coin is fair.
+\end{example}
+
+The posterior predictive for the next flip is the posterior mean of $\theta$,
+\begin{equation}
+\Prob(\text{next flip heads}\mid\mathcal{D})
+  = \frac{a+k}{a+b+n},
+\end{equation}
+which with a uniform prior gives Laplace's rule of succession
+$(k+1)/(n+2)$---a principled way to avoid predicting probability zero for an
+outcome we simply have not yet seen.
+
+\subsection{Dirichlet--Multinomial}
+
+The multi-outcome generalization replaces the coin with a $K$-sided die. The
+parameter is a probability vector $\vect{\theta} = (\theta_1,\dots,\theta_K)$ on
+the simplex ($\theta_j \geq 0$, $\sum_j \theta_j = 1$). With counts
+$\vect{n} = (n_1,\dots,n_K)$ the multinomial likelihood is
+$\prod_j \theta_j^{n_j}$. The conjugate prior is the Dirichlet:
+\begin{equation}
+p(\vect{\theta}) = \text{Dir}(\vect{\theta}\mid\vect{\alpha})
+  = \frac{1}{B(\vect{\alpha})}\prod_{j=1}^{K}\theta_j^{\alpha_j - 1}.
+\end{equation}
+The update is again additive in the counts:
+\begin{equation}
+p(\vect{\theta}\mid\mathcal{D})
+  = \text{Dir}(\vect{\theta}\mid \alpha_1 + n_1,\;\dots,\;\alpha_K + n_K).
+\end{equation}
+The predictive probability of category $j$ is
+$(\alpha_j + n_j)/(\sum_{j'} \alpha_{j'} + n)$, a smoothed empirical frequency.
+This is exactly the additive (Laplace) smoothing used in naive Bayes text
+classifiers, now revealed as Bayesian inference with a symmetric Dirichlet
+prior.
+
+\subsection{Gaussian--Gaussian}
+
+Suppose we observe $\mathcal{D} = \{x_1,\dots,x_n\}$ from a Gaussian with
+\emph{known} variance $\sigma^2$ and unknown mean $\mu$. Place a Gaussian prior
+$\mu \sim \mathcal{N}(\mu_0, \tau_0^2)$. The posterior is Gaussian with
+\begin{equation}
+\frac{1}{\tau_n^2} = \frac{1}{\tau_0^2} + \frac{n}{\sigma^2},
+\qquad
+\mu_n = \tau_n^2\!\left(\frac{\mu_0}{\tau_0^2} + \frac{n\,\bar{x}}{\sigma^2}\right),
+\end{equation}
+where $\bar{x}$ is the sample mean. It is cleaner to reason in terms of
+\emph{precision} (inverse variance): posterior precision is the sum of prior
+precision and data precision, and the posterior mean is a precision-weighted
+average of the prior mean and the sample mean.
+
+\begin{keyidea}
+Across all conjugate models the same pattern recurs: the posterior parameters
+are the prior parameters plus a contribution from the data. The prior behaves
+like ``data we have already seen,'' and as the real sample size grows the
+likelihood dominates and the prior's influence vanishes. This is Bayesian
+learning in one sentence.
+\end{keyidea}
+
+When both the mean and the variance are unknown, the conjugate prior is the
+Normal--Inverse--Gamma distribution; for the multivariate case with unknown
+covariance it is the Normal--Inverse--Wishart. The mechanics are more involved
+but the additive-update structure is preserved.
+
+\subsection{The Gamma Prior}
+
+The Gamma distribution is the conjugate prior for the rate of a Poisson
+likelihood and for the precision of a Gaussian. If $\mathcal{D}$ consists of $n$
+Poisson counts with total $s = \sum_i x_i$, and the rate has prior
+$\lambda \sim \text{Gamma}(a, b)$ (shape $a$, rate $b$), then
+\begin{equation}
+p(\lambda \mid \mathcal{D})
+  = \text{Gamma}(a + s,\; b + n).
+\end{equation}
+Once more the shape absorbs the summed counts and the rate absorbs the number
+of observations. The Gamma also serves as the conjugate prior for the precision
+$\tau = 1/\sigma^2$ of a Gaussian with known mean, which is the building block
+of the Normal--Inverse--Gamma model above.
+
+\section{Probabilistic Graphical Models}
+\label{sec:pgm}
+
+Real models involve many variables with rich dependence structure. Writing the
+full joint distribution as a giant table is hopeless: for $d$ binary variables
+it has $2^d - 1$ free entries. Probabilistic graphical models (PGMs) exploit
+\emph{conditional independence} to factor the joint into small local pieces,
+and they use a graph to make that structure visible.
+
+\subsection{Bayesian Networks}
+
+A Bayesian network is a \emph{directed acyclic graph} (DAG) in which nodes are
+random variables and edges point from parents to children. The joint
+distribution factorizes as a product of local conditionals:
+\begin{equation}
+p(x_1,\dots,x_d) = \prod_{i=1}^{d} p\bigl(x_i \mid \mathrm{pa}(x_i)\bigr),
+  \label{eq:bn-factorization}
+\end{equation}
+where $\mathrm{pa}(x_i)$ denotes the parents of node $i$. Each factor is a
+conditional probability table (or density) that depends only on a node and its
+parents, so the parameter count grows with the number of local configurations
+rather than exponentially in $d$.
+
+\begin{example}[A small medical network]
+Consider variables Smoking ($S$), Cancer ($C$), and Positive X-ray ($X$), with
+edges $S \to C \to X$. The DAG asserts the factorization
+\[
+p(S,C,X) = p(S)\, p(C \mid S)\, p(X \mid C).
+\]
+It encodes the belief that smoking influences cancer, cancer influences the
+X-ray result, and---crucially---the X-ray is conditionally independent of
+smoking \emph{given} cancer status: $X \perp S \mid C$. Knowing the patient has
+cancer, learning that they smoke tells us nothing more about the X-ray.
+\end{example}
+
+The DAG is a compact encoding of a set of conditional independence assumptions.
+Reading those assumptions off the graph is done with \emph{d-separation}.
+
+\begin{definition}[d-separation]
+Two sets of nodes $A$ and $B$ are \emph{d-separated} by a set $Z$ if every
+undirected path from a node in $A$ to a node in $B$ is \emph{blocked}. A path is
+blocked if it contains either
+\begin{enumerate}
+  \item a chain $a \to m \to b$ or fork $a \leftarrow m \to b$ where the middle
+  node $m$ is in $Z$; or
+  \item a collider $a \to m \leftarrow b$ where neither $m$ nor any descendant
+  of $m$ is in $Z$.
+\end{enumerate}
+If $A$ and $B$ are d-separated by $Z$, then $A \perp B \mid Z$ in every
+distribution that factorizes according to the graph.
+\end{definition}
+
+The collider rule is the subtle one. Consider the ``explaining away'' pattern
+$\text{Rain} \to \text{WetGrass} \leftarrow \text{Sprinkler}$. Rain and
+Sprinkler are marginally independent. But once we \emph{observe} that the grass
+is wet (conditioning on the collider), they become dependent: learning that the
+sprinkler was on lowers our belief that it rained, because either cause alone
+explains the observation.
+
+\begin{remark}
+Conditioning on a collider, or on any of its descendants, \emph{opens} a path
+rather than blocking it. This runs against the intuition that observing more
+variables always removes dependence, and it is the graphical root of selection
+bias and Berkson's paradox.
+\end{remark}
+
+\subsection{Markov Random Fields}
+
+Some domains have no natural directionality---think of pixels in an image, where
+neighbors are correlated but neither ``causes'' the other. Here we use an
+\emph{undirected} graphical model, a Markov random field (MRF). The joint is a
+normalized product of nonnegative \emph{potential functions} $\psi_c$ defined
+over the \emph{cliques} $c$ of the graph:
+\begin{equation}
+p(x_1,\dots,x_d) = \frac{1}{Z}\prod_{c \in \mathcal{C}} \psi_c(x_c),
+\qquad
+Z = \sum_{x} \prod_{c \in \mathcal{C}} \psi_c(x_c).
+  \label{eq:mrf}
+\end{equation}
+The normalizer $Z$ is the \emph{partition function}. Unlike the local
+conditionals of a Bayesian network, potentials need not be probabilities; they
+merely score configurations, with higher potential meaning greater
+compatibility.
+
+\begin{keyidea}
+The partition function $Z$ sums over \emph{all} joint configurations---an
+exponentially large space. This global coupling is what makes MRFs expressive
+and, at the same time, what makes their normalization, and hence learning,
+computationally hard. Directed models avoid a global $Z$ because each local
+conditional is already normalized.
+\end{keyidea}
+
+Conditional independence in an MRF is read off by simple graph separation: $A
+\perp B \mid Z$ whenever every path from $A$ to $B$ passes through $Z$. There
+are no colliders and no explaining-away, which makes MRF independence semantics
+simpler than those of Bayesian networks, though the two model classes are not
+equivalent---each can express independence structures the other cannot. A common
+special case is the log-linear or Gibbs form
+$\psi_c(x_c) = \exp(-E_c(x_c))$, giving
+$p(x) \propto \exp(-\sum_c E_c(x_c))$, the Boltzmann distribution familiar from
+statistical physics, with $E$ the energy.
+
+\subsection{Plate Notation}
+
+Realistic models repeat the same substructure over many data points or groups.
+\emph{Plate notation} compresses this repetition: a rectangle (plate) drawn
+around a subgraph, annotated with a count $N$, means ``replicate everything
+inside $N$ times.'' As text we might sketch a simple i.i.d.\ model as
+\begin{center}
+\begin{tabular}{l}
+$\theta \longrightarrow \bigl[\, x_n \;\bigr]_{n=1}^{N}$ \\[2pt]
+\small (plate over $n$; the single $\theta$ is shared, each $x_n$ is repeated)
+\end{tabular}
+\end{center}
+so that $p(\theta, x_{1:N}) = p(\theta)\prod_{n=1}^N p(x_n\mid\theta)$. Nested
+plates capture hierarchical models---for example, a plate over documents
+containing a plate over words, as in latent Dirichlet allocation. Plates keep
+diagrams readable no matter how large $N$ grows.
+
+\subsection{Inference in Graphical Models}
+
+The core inference query is: given observed values for some variables
+(evidence), compute the posterior marginal or MAP configuration of others. Two
+regimes exist.
+
+\paragraph{Exact inference.} \emph{Variable elimination} computes a marginal by
+summing out variables one at a time, pushing each summation as far to the right
+as possible so that it acts only on the factors that mention that variable. The
+cost is governed by the largest intermediate factor produced, whose size
+depends on the elimination order. \emph{Belief propagation} (the sum--product
+algorithm) passes messages between neighboring nodes; on a tree it computes all
+marginals exactly in two sweeps. The \emph{junction tree} algorithm generalizes
+this to arbitrary graphs by first clustering nodes into a tree of cliques. Its
+complexity is exponential in the \emph{treewidth} of the graph, so exact
+inference is tractable only for graphs that are trees or nearly so.
+
+\paragraph{Approximate inference.} When the graph is densely connected, exact
+inference is infeasible and we approximate. \emph{Loopy belief propagation}
+runs the message-passing rules on a graph with cycles and often works well
+despite lacking guarantees. \emph{Variational methods}
+(Section~\ref{sec:vi}) turn inference into optimization, and \emph{Monte Carlo
+methods} (Section~\ref{sec:mcmc}) draw samples from the posterior. These two
+families of approximation dominate modern practice and occupy the second half of
+this chapter.
+
+\section{Expectation--Maximization}
+\label{sec:em}
+
+Many models contain \emph{latent} variables $z$ that are never observed:
+cluster assignments, mixture components, hidden states. The log-likelihood of
+the observed data then involves a sum (or integral) inside the logarithm,
+\begin{equation}
+\log p(x\mid\theta) = \log \sum_{z} p(x, z \mid \theta),
+\end{equation}
+which couples all the parameters and has no closed-form maximizer.
+Expectation--Maximization (EM) is an iterative algorithm that maximizes this
+likelihood by exploiting a lower bound.
+
+\subsection{The Evidence Lower Bound}
+
+Introduce any distribution $q(z)$ over the latent variables. By Jensen's
+inequality applied to the concave logarithm,
+\begin{align}
+\log p(x\mid\theta)
+  &= \log \sum_z q(z)\,\frac{p(x,z\mid\theta)}{q(z)}
+   \;\geq\; \sum_z q(z)\,\log \frac{p(x,z\mid\theta)}{q(z)}
+   \;=:\; \mathcal{L}(q,\theta).
+   \label{eq:elbo}
+\end{align}
+The quantity $\mathcal{L}(q,\theta)$ is the \emph{evidence lower bound} (ELBO).
+A short calculation shows that the gap between the log-likelihood and the bound
+is exactly a Kullback--Leibler divergence:
+\begin{equation}
+\log p(x\mid\theta) - \mathcal{L}(q,\theta)
+  = \KL\!\bigl(q(z)\,\|\,p(z\mid x,\theta)\bigr) \;\geq\; 0.
+  \label{eq:elbo-gap}
+\end{equation}
+This decomposition is the engine of EM. Because the KL term is nonnegative, the
+ELBO is tight (equals the log-likelihood) precisely when $q(z) = p(z\mid
+x,\theta)$, the exact posterior over the latents.
+
+\subsection{The Two Steps}
+
+EM performs coordinate ascent on $\mathcal{L}(q,\theta)$, alternately optimizing
+over $q$ and over $\theta$.
+
+\begin{itemize}
+  \item \textbf{E-step.} Fix $\theta = \theta^{(t)}$ and maximize the ELBO over
+  $q$. By Equation~\eqref{eq:elbo-gap} the optimum is the posterior
+  $q^{(t)}(z) = p(z \mid x, \theta^{(t)})$, which makes the bound tight.
+  \item \textbf{M-step.} Fix $q = q^{(t)}$ and maximize the ELBO over $\theta$.
+  Dropping terms independent of $\theta$, this reduces to maximizing the
+  \emph{expected complete-data log-likelihood},
+  \begin{equation}
+  \theta^{(t+1)} = \argmax_\theta\;
+    \E_{q^{(t)}}\!\bigl[\log p(x, z \mid \theta)\bigr].
+  \end{equation}
+\end{itemize}
+
+\begin{theorem}[Monotone convergence of EM]
+Each EM iteration does not decrease the observed-data log-likelihood:
+$\log p(x\mid\theta^{(t+1)}) \geq \log p(x\mid\theta^{(t)})$.
+\end{theorem}
+
+\begin{proof}[Sketch]
+After the E-step the bound is tight: $\log p(x\mid\theta^{(t)}) =
+\mathcal{L}(q^{(t)},\theta^{(t)})$. The M-step increases the bound:
+$\mathcal{L}(q^{(t)},\theta^{(t+1)}) \geq \mathcal{L}(q^{(t)},\theta^{(t)})$.
+Since the ELBO always lower-bounds the log-likelihood,
+$\log p(x\mid\theta^{(t+1)}) \geq \mathcal{L}(q^{(t)},\theta^{(t+1)})
+\geq \mathcal{L}(q^{(t)},\theta^{(t)}) = \log p(x\mid\theta^{(t)})$.
+\end{proof}
+
+Because the likelihood is bounded above and increases monotonically, EM
+converges to a stationary point---typically a local maximum. It is not immune to
+poor local optima, so multiple random restarts are standard practice.
+
+\subsection{Example: Gaussian Mixture Model}
+
+A Gaussian mixture model (GMM) with $K$ components has parameters $\theta =
+\{\pi_k, \vect{\mu}_k, \vect{\Sigma}_k\}$, where $\pi_k$ are mixing weights. The
+latent variable $z_n \in \{1,\dots,K\}$ indicates which component generated
+point $x_n$. The E-step computes \emph{responsibilities}, the posterior
+probability that component $k$ generated $x_n$:
+\begin{equation}
+\gamma_{nk}
+  = \frac{\pi_k\,\mathcal{N}(x_n\mid\vect{\mu}_k,\vect{\Sigma}_k)}
+         {\sum_{j=1}^K \pi_j\,\mathcal{N}(x_n\mid\vect{\mu}_j,\vect{\Sigma}_j)}.
+\end{equation}
+The M-step re-estimates the parameters as responsibility-weighted statistics,
+with $N_k = \sum_n \gamma_{nk}$:
+\begin{equation}
+\pi_k = \frac{N_k}{N}, \qquad
+\vect{\mu}_k = \frac{1}{N_k}\sum_n \gamma_{nk} x_n, \qquad
+\vect{\Sigma}_k = \frac{1}{N_k}\sum_n \gamma_{nk}
+  (x_n - \vect{\mu}_k)(x_n - \vect{\mu}_k)^\T .
+\end{equation}
+
+\begin{remark}
+The familiar $k$-means algorithm is EM's ``hard'' limit: replace the soft
+responsibilities $\gamma_{nk}$ with a hard assignment to the nearest centroid
+(equivalently, let the component covariances shrink to zero). This is why
+$k$-means and GMM training feel so similar---and why $k$-means, too, can get
+stuck in local optima.
+\end{remark}
+
+\section{Hidden Markov Models}
+\label{sec:hmm}
+
+A Hidden Markov Model (HMM) is a latent-variable model for \emph{sequences}. A
+discrete hidden state $z_t \in \{1,\dots,K\}$ evolves as a Markov chain, and at
+each step emits an observation $x_t$. The model is specified by three pieces:
+an initial distribution $\pi_k = \Prob(z_1 = k)$, a transition matrix $A_{ij} =
+\Prob(z_{t+1}=j \mid z_t = i)$, and emission distributions
+$B_k(x) = p(x_t = x \mid z_t = k)$. The joint factorizes as
+\begin{equation}
+p(x_{1:T}, z_{1:T})
+  = \pi_{z_1}\, B_{z_1}(x_1) \prod_{t=2}^{T} A_{z_{t-1} z_t}\, B_{z_t}(x_t).
+\end{equation}
+The defining assumptions are that the state sequence is Markov (the future is
+independent of the past given the present state) and that each observation
+depends only on the current state. HMMs underpinned speech recognition for
+decades and remain central to bioinformatics and time-series segmentation.
+
+There are three canonical problems, each with an efficient dynamic-programming
+solution.
+
+\subsection{Evaluation: Forward--Backward}
+
+\emph{Problem:} compute the likelihood $p(x_{1:T}\mid\theta)$ of an observed
+sequence. Naively summing over all $K^T$ state paths is intractable. The
+\emph{forward algorithm} defines
+$\alpha_t(k) = p(x_{1:t}, z_t = k)$ and recurses:
+\begin{equation}
+\alpha_1(k) = \pi_k B_k(x_1), \qquad
+\alpha_{t}(k) = B_k(x_t)\sum_{j=1}^{K} \alpha_{t-1}(j) A_{jk}.
+\end{equation}
+The likelihood is $p(x_{1:T}) = \sum_k \alpha_T(k)$, computed in
+$O(K^2 T)$ time. The symmetric \emph{backward} variable $\beta_t(k) =
+p(x_{t+1:T}\mid z_t = k)$ enables the state posteriors
+$\Prob(z_t = k \mid x_{1:T}) \propto \alpha_t(k)\beta_t(k)$, which are exactly
+the E-step quantities needed for learning.
+
+\subsection{Decoding: Viterbi}
+
+\emph{Problem:} find the single most likely state sequence,
+$z_{1:T}^\star = \argmax_{z_{1:T}} p(z_{1:T}\mid x_{1:T})$. The \emph{Viterbi
+algorithm} is forward recursion with the sum replaced by a max:
+\begin{equation}
+\delta_t(k) = B_k(x_t)\,\max_j\bigl[\delta_{t-1}(j) A_{jk}\bigr],
+\end{equation}
+while storing back-pointers to the maximizing predecessor. A backward pass
+along the pointers recovers the optimal path in $O(K^2 T)$. Note the difference
+from forward--backward: Viterbi returns the best \emph{joint} path, whereas the
+marginal posteriors may favor a state at each time step that does not lie on any
+single high-probability path.
+
+\subsection{Learning: Baum--Welch}
+
+\emph{Problem:} estimate $\theta = (\pi, A, B)$ from observations alone.
+Baum--Welch is EM specialized to HMMs. The E-step uses forward--backward to
+compute the state posteriors $\gamma_t(k) = \Prob(z_t = k\mid x_{1:T})$ and the
+pairwise posteriors $\xi_t(i,j) = \Prob(z_t=i, z_{t+1}=j \mid x_{1:T})$. The
+M-step re-estimates the parameters as expected counts:
+\begin{equation}
+\hat{A}_{ij} = \frac{\sum_{t} \xi_t(i,j)}{\sum_{t}\gamma_t(i)},
+\qquad
+\hat{\pi}_k = \gamma_1(k),
+\end{equation}
+with emissions updated as responsibility-weighted statistics. Like all EM, it
+converges monotonically to a local optimum of the likelihood.
+
+\section{Kalman Filters}
+\label{sec:kalman}
+
+A Kalman filter is the continuous, linear--Gaussian analogue of the HMM. The
+hidden state $\vect{z}_t \in \R^d$ evolves linearly with Gaussian process
+noise, and the observation $\vect{x}_t$ is a linear function of the state with
+Gaussian measurement noise:
+\begin{align}
+\vect{z}_t &= \vect{A}\vect{z}_{t-1} + \vect{w}_t,
+  &\vect{w}_t &\sim \mathcal{N}(\vect{0}, \vect{Q}), \\
+\vect{x}_t &= \vect{H}\vect{z}_t + \vect{v}_t,
+  &\vect{v}_t &\sim \mathcal{N}(\vect{0}, \vect{R}).
+\end{align}
+Because everything is linear and Gaussian, the filtering posterior
+$p(\vect{z}_t\mid \vect{x}_{1:t})$ stays exactly Gaussian for all time, and the
+forward recursion updates only its mean $\hat{\vect{z}}$ and covariance
+$\vect{P}$. This is the Kalman filter, and it is the optimal estimator in the
+mean-squared-error sense for linear--Gaussian systems.
+
+\subsection{Predict and Update}
+
+Each step has two phases. The \emph{predict} (time-update) phase propagates the
+previous estimate through the dynamics:
+\begin{equation}
+\hat{\vect{z}}_{t\mid t-1} = \vect{A}\hat{\vect{z}}_{t-1\mid t-1},
+\qquad
+\vect{P}_{t\mid t-1} = \vect{A}\vect{P}_{t-1\mid t-1}\vect{A}^\T + \vect{Q}.
+\end{equation}
+The \emph{update} (measurement-update) phase corrects the prediction using the
+new observation. Defining the innovation
+$\vect{y}_t = \vect{x}_t - \vect{H}\hat{\vect{z}}_{t\mid t-1}$ and its covariance
+$\vect{S}_t = \vect{H}\vect{P}_{t\mid t-1}\vect{H}^\T + \vect{R}$, the
+\emph{Kalman gain} is
+\begin{equation}
+\vect{K}_t = \vect{P}_{t\mid t-1}\vect{H}^\T \vect{S}_t^{-1},
+\end{equation}
+and the corrected estimate is
+\begin{equation}
+\hat{\vect{z}}_{t\mid t} = \hat{\vect{z}}_{t\mid t-1} + \vect{K}_t \vect{y}_t,
+\qquad
+\vect{P}_{t\mid t} = (\vect{I} - \vect{K}_t\vect{H})\vect{P}_{t\mid t-1}.
+\end{equation}
+
+\begin{keyidea}
+The Kalman gain $\vect{K}_t$ is a trust dial. When measurement noise $\vect{R}$
+is large, the gain is small and the filter leans on its prediction; when the
+prediction is uncertain (large $\vect{P}$), the gain is large and the filter
+trusts the fresh measurement. The update is precisely the Gaussian--Gaussian
+conjugate update of Section~\ref{sec:conjugate}, applied recursively through
+time.
+\end{keyidea}
+
+\subsection{Nonlinear Extensions}
+
+When the dynamics or observations are nonlinear, the posterior is no longer
+Gaussian and exact filtering breaks down. The \emph{extended Kalman filter}
+(EKF) linearizes the nonlinear functions with a first-order Taylor expansion
+(their Jacobians) around the current estimate, then applies the standard Kalman
+equations. It is simple but can diverge when nonlinearity is severe. The
+\emph{unscented Kalman filter} (UKF) avoids explicit derivatives: it propagates
+a small, deterministically chosen set of \emph{sigma points} through the true
+nonlinear map and reconstructs a Gaussian from their transformed mean and
+covariance. The UKF is typically more accurate than the EKF at comparable cost.
+For strongly non-Gaussian or multimodal posteriors, \emph{particle filters}
+(sequential Monte Carlo) represent the belief with a weighted set of samples.
+
+\section{Why the Posterior Is Intractable}
+\label{sec:intractable}
+
+We now confront the central computational difficulty of Bayesian inference. The
+posterior in Equation~\eqref{eq:bayes-rule} requires the evidence
+\begin{equation}
+p(\mathcal{D}) = \int p(\mathcal{D}\mid\theta)\,p(\theta)\,d\theta .
+\end{equation}
+For a conjugate model this integral has a closed form. For essentially every
+interesting model---a Bayesian neural network, a hierarchical regression, a
+topic model---it does not. The integral is over a high-dimensional parameter
+space, the integrand has no antiderivative, and numerical quadrature is
+hopeless because the cost grows exponentially with dimension (the curse of
+dimensionality).
+
+\begin{keyidea}
+We can almost always evaluate the \emph{unnormalized} posterior
+$\tilde{p}(\theta) = p(\mathcal{D}\mid\theta)\,p(\theta)$ pointwise---likelihood
+times prior is just arithmetic. What we cannot do is compute the normalizing
+constant $p(\mathcal{D})$, or the expectations
+$\E_{p(\theta\mid\mathcal{D})}[f(\theta)]$ that answer our actual questions. Two
+grand strategies attack this: \emph{Monte Carlo}, which approximates the
+posterior with samples, and \emph{variational inference}, which approximates it
+with a tractable surrogate. The rest of the chapter develops both.
+\end{keyidea}
+
+\section{Markov Chain Monte Carlo}
+\label{sec:mcmc}
+
+\subsection{The Monte Carlo Idea}
+
+Most Bayesian questions are expectations under the posterior,
+$\E_{p}[f(\theta)] = \int f(\theta)\,p(\theta\mid\mathcal{D})\,d\theta$. If we
+could draw samples $\theta^{(1)},\dots,\theta^{(S)}$ from the posterior, we
+could estimate any such expectation by an average:
+\begin{equation}
+\E_{p}[f(\theta)] \approx \frac{1}{S}\sum_{s=1}^{S} f\bigl(\theta^{(s)}\bigr).
+\end{equation}
+By the law of large numbers this estimate is consistent, and its error shrinks
+like $O(1/\sqrt{S})$ \emph{independent of dimension}---the property that makes
+Monte Carlo escape the curse of dimensionality that dooms quadrature. The
+difficulty is that we cannot sample directly from a posterior we cannot even
+normalize. Markov Chain Monte Carlo (MCMC) solves this by constructing a Markov
+chain whose long-run behavior is the target distribution.
+
+\subsection{Markov Chains and Stationarity}
+
+A Markov chain is a sequence of states where each depends only on its
+predecessor, governed by a transition kernel $T(\theta' \mid \theta)$. A
+distribution $\pi$ is \emph{stationary} if it is left invariant by the kernel:
+$\pi(\theta') = \int T(\theta'\mid\theta)\,\pi(\theta)\,d\theta$. A sufficient
+condition, and the one MCMC methods engineer, is \emph{detailed balance}:
+\begin{equation}
+\pi(\theta)\, T(\theta'\mid\theta) = \pi(\theta')\, T(\theta\mid\theta').
+  \label{eq:detailed-balance}
+\end{equation}
+If in addition the chain is ergodic (irreducible and aperiodic), it converges to
+$\pi$ from any starting point. The MCMC trick is to design a kernel whose
+stationary distribution is exactly the intractable posterior, then run the
+chain and collect its states as (correlated) posterior samples.
+
+\subsection{Metropolis--Hastings}
+
+The Metropolis--Hastings (MH) algorithm builds such a kernel from any
+\emph{proposal} distribution $q(\theta'\mid\theta)$. From the current state
+$\theta$:
+\begin{enumerate}
+  \item Propose $\theta' \sim q(\theta'\mid\theta)$.
+  \item Compute the acceptance ratio
+  \begin{equation}
+  \alpha = \min\!\left(1,\;
+    \frac{\tilde{p}(\theta')\,q(\theta\mid\theta')}
+         {\tilde{p}(\theta)\,q(\theta'\mid\theta)}\right).
+  \end{equation}
+  \item Accept $\theta'$ with probability $\alpha$; otherwise stay at $\theta$.
+\end{enumerate}
+
+The unnormalized target $\tilde{p}$ suffices because the intractable constant
+$p(\mathcal{D})$ cancels in the ratio---this is the whole reason MH works. One
+verifies directly that the resulting kernel satisfies detailed balance with
+respect to the posterior. When the proposal is symmetric,
+$q(\theta'\mid\theta) = q(\theta\mid\theta')$, the ratio simplifies to
+$\tilde{p}(\theta')/\tilde{p}(\theta)$, the original Metropolis algorithm:
+always move to more probable states, and move to less probable ones with
+probability equal to the ratio.
+
+\begin{remark}
+The proposal's scale must be tuned. Steps that are too small explore slowly and
+produce highly correlated samples; steps that are too large are almost always
+rejected. A common target is an acceptance rate around $0.234$ for
+high-dimensional random-walk proposals.
+\end{remark}
+
+\subsection{Gibbs Sampling}
+
+When we can sample from the \emph{full conditional} of each variable given all
+the others, Gibbs sampling is a convenient special case of MH. It updates one
+coordinate at a time by drawing from
+\begin{equation}
+\theta_i \sim p(\theta_i \mid \theta_{-i}, \mathcal{D}),
+\end{equation}
+cycling through all coordinates. Each such move is an MH step with acceptance
+probability one---no rejections. Gibbs sampling is the natural fit for
+conditionally conjugate models and for graphical models, where the full
+conditional of a node depends only on its neighbors (its Markov blanket). It
+mixes poorly, however, when variables are strongly correlated, because it can
+only move along coordinate axes.
+
+\subsection{Hamiltonian Monte Carlo and NUTS}
+
+Random-walk MH wastes effort wandering aimlessly in high dimensions.
+\emph{Hamiltonian Monte Carlo} (HMC) instead uses the gradient of the log
+posterior to make long, informed moves. It augments the parameters with an
+auxiliary momentum variable and simulates Hamiltonian dynamics---rolling a
+frictionless ball along the posterior's energy landscape---using the
+leapfrog integrator. These trajectories can traverse large distances while
+maintaining high acceptance rates, dramatically reducing sample correlation.
+HMC requires tuning a step size and trajectory length; the \emph{No-U-Turn
+Sampler} (NUTS) automates the trajectory length by extending each path until it
+starts to double back. NUTS is the default inference engine in modern
+probabilistic programming systems such as Stan and PyMC.
+
+\subsection{Diagnostics}
+
+MCMC samples are correlated and the chain needs time to reach stationarity, so
+we discard an initial \emph{burn-in} and monitor convergence.
+
+\begin{itemize}
+  \item \textbf{Trace plots and mixing.} Plotting each parameter against
+  iteration should look like a stationary ``fuzzy caterpillar.'' Slow drifts or
+  getting stuck signal poor mixing.
+  \item \textbf{$\hat{R}$ (Gelman--Rubin).} Run several chains from
+  dispersed starting points and compare the variance \emph{between} chains to
+  the variance \emph{within} chains. Values of $\hat{R}$ near $1$ (say below
+  $1.01$) indicate the chains have converged to a common distribution.
+  \item \textbf{Effective sample size (ESS).} Because samples are
+  autocorrelated, $S$ draws carry less information than $S$ independent ones.
+  The ESS estimates the equivalent number of independent samples; a small ESS
+  warns that Monte Carlo error is larger than the raw count suggests.
+\end{itemize}
+
+\section{Variational Inference}
+\label{sec:vi}
+
+MCMC is asymptotically exact but can be slow. \emph{Variational inference} (VI)
+trades exactness for speed by recasting inference as optimization: instead of
+sampling the posterior, we search a family of tractable distributions for the
+member closest to it.
+
+\subsection{Inference as Optimization}
+
+Let $q(\theta)$ range over a chosen \emph{variational family} $\mathcal{Q}$. We
+seek the $q$ minimizing the KL divergence to the posterior,
+$\argmin_{q\in\mathcal{Q}} \KL(q(\theta)\,\|\,p(\theta\mid\mathcal{D}))$. We
+cannot evaluate this KL directly---it contains the very posterior we lack---but
+the ELBO from Section~\ref{sec:em} rescues us. The same decomposition holds:
+\begin{equation}
+\log p(\mathcal{D}) = \mathcal{L}(q) + \KL\bigl(q(\theta)\,\|\,p(\theta\mid\mathcal{D})\bigr),
+\qquad
+\mathcal{L}(q) = \E_q\!\bigl[\log p(\mathcal{D},\theta)\bigr] - \E_q[\log q(\theta)].
+\end{equation}
+Since $\log p(\mathcal{D})$ is a constant, minimizing the KL is \emph{exactly}
+maximizing the ELBO. And the ELBO involves only the tractable joint
+$p(\mathcal{D},\theta)$ and the expectations under our own chosen $q$.
+Maximizing it thus both tightens our approximation and yields a lower bound on
+the log-evidence, useful for model comparison.
+
+\subsection{Mean-Field and the KL Direction}
+
+The most common family is \emph{mean-field}, which assumes the variational
+posterior factorizes across (blocks of) parameters:
+\begin{equation}
+q(\theta) = \prod_{i} q_i(\theta_i).
+\end{equation}
+This makes optimization tractable at the cost of ignoring posterior
+correlations. \emph{Coordinate ascent variational inference} (CAVI) optimizes
+one factor at a time; the optimal update for each factor holding the others
+fixed is
+\begin{equation}
+\log q_i^\star(\theta_i)
+  = \E_{q_{-i}}\!\bigl[\log p(\mathcal{D},\theta)\bigr] + \text{const},
+\end{equation}
+which for conditionally conjugate models has a closed form. CAVI resembles EM
+and monotonically increases the ELBO.
+
+\begin{keyidea}
+VI minimizes the \emph{reverse} KL, $\KL(q\|p)$, whereas one might naively want
+the forward $\KL(p\|q)$. The direction matters. Reverse KL is
+\emph{mode-seeking} (zero-avoiding): it penalizes $q$ placing mass where $p$ has
+none, so $q$ tends to lock onto a single mode and \emph{underestimate} posterior
+variance. This is VI's characteristic failure: often accurate means but
+overconfident, too-narrow uncertainty. MCMC, by contrast, is asymptotically
+exact and will explore all modes given enough time.
+\end{keyidea}
+
+\subsection{Stochastic and Black-Box VI}
+
+Classical CAVI requires model-specific derivations and does not scale to huge
+datasets. Two developments generalized VI. \emph{Stochastic variational
+inference} estimates the ELBO gradient on mini-batches of data, enabling VI on
+datasets too large to touch in full each iteration. \emph{Black-box variational
+inference} removes the need for hand-derived updates by estimating gradients
+with Monte Carlo. The dominant technique is the \emph{reparameterization trick}:
+write a sample as a deterministic, differentiable function of the variational
+parameters and independent noise (for a Gaussian,
+$\theta = \mu + \sigma\,\epsilon$ with $\epsilon\sim\mathcal{N}(0,1)$), so that
+gradients flow through the sampling step. This trick is what powers the
+variational autoencoder and much of modern deep generative modeling.
+
+\subsection{VI versus MCMC}
+
+The two paradigms are complementary. MCMC is asymptotically exact, requires
+little problem-specific derivation with tools like NUTS, but can be slow and
+hard to diagnose for convergence. VI is fast, scalable, and casts inference as
+familiar optimization, but it is only as good as its variational family and
+systematically understates uncertainty. A practical rule of thumb: reach for VI
+when the dataset is large and speed matters, and for MCMC when accurate
+uncertainty quantification is the priority and the model is of moderate size.
+
+\section{Gaussian Processes}
+\label{sec:gp}
+
+So far our priors have been over finite parameter vectors. A \emph{Gaussian
+process} (GP) takes the bold step of placing a prior directly over
+\emph{functions}, giving a fully nonparametric Bayesian model whose complexity
+grows with the data.
+
+\begin{definition}[Gaussian process]
+A Gaussian process is a collection of random variables, any finite subset of
+which has a joint Gaussian distribution. It is fully specified by a mean
+function $m(x) = \E[f(x)]$ and a covariance (kernel) function
+$k(x, x') = \Cov(f(x), f(x'))$, written $f \sim \mathcal{GP}(m, k)$.
+\end{definition}
+
+The mean is usually taken to be zero, so the kernel carries all the structure.
+The kernel encodes our assumptions about the function: how smooth it is, how
+quickly correlations decay with distance, whether it is periodic. The
+ubiquitous \emph{squared-exponential} (RBF) kernel,
+\begin{equation}
+k(x,x') = \sigma_f^2 \exp\!\left(-\frac{\norm{x - x'}^2}{2\ell^2}\right),
+\end{equation}
+says nearby inputs have similar outputs, with the length-scale $\ell$ governing
+``nearby'' and the signal variance $\sigma_f^2$ the vertical scale.
+
+\subsection{GP Regression}
+
+Suppose we observe noisy targets $y_i = f(x_i) + \epsilon_i$ with
+$\epsilon_i \sim \mathcal{N}(0,\sigma_n^2)$. Collect training inputs into $X$
+with kernel matrix $K$ where $K_{ij} = k(x_i, x_j)$, and let $\vect{k}_\star$
+hold the covariances between a test point $x_\star$ and the training inputs.
+Because everything is jointly Gaussian, conditioning on the observations gives a
+Gaussian predictive distribution in closed form:
+\begin{align}
+\E[f_\star]
+  &= \vect{k}_\star^\T\,(K + \sigma_n^2 I)^{-1}\,\vect{y}, \\
+\Var[f_\star]
+  &= k(x_\star, x_\star) - \vect{k}_\star^\T\,(K + \sigma_n^2 I)^{-1}\,\vect{k}_\star.
+\end{align}
+The predictive mean is a weighted combination of the observed targets, and the
+predictive variance grows as the test point moves away from the training data---
+the GP ``knows what it does not know,'' returning to the prior uncertainty in
+regions with no data. This calibrated uncertainty is the GP's signature virtue
+and the reason it anchors Bayesian optimization.
+
+\subsection{Hyperparameters and Scalability}
+
+The kernel hyperparameters $(\sigma_f, \ell, \sigma_n)$ are learned by
+maximizing the log \emph{marginal likelihood},
+\begin{equation}
+\log p(\vect{y}\mid X)
+  = -\tfrac{1}{2}\vect{y}^\T (K+\sigma_n^2 I)^{-1}\vect{y}
+    -\tfrac{1}{2}\log\abs{K + \sigma_n^2 I}
+    -\tfrac{n}{2}\log 2\pi .
+\end{equation}
+This objective embodies Occam's razor automatically: the data-fit term rewards
+explaining the observations, while the log-determinant complexity term penalizes
+overly flexible kernels. No separate regularizer or cross-validation is needed
+to trade off fit against complexity.
+
+\begin{remark}[The scalability wall]
+Both prediction and marginal likelihood require inverting the $n\times n$ matrix
+$K + \sigma_n^2 I$, costing $O(n^3)$ time and $O(n^2)$ memory. This cubic cost
+confines exact GPs to a few thousand data points. Sparse approximations based on
+a small set of $m \ll n$ \emph{inducing points} reduce the cost to $O(nm^2)$ and
+extend GPs to much larger datasets, at the price of some approximation.
+\end{remark}
+
+\section{Bayesian Deep Learning}
+\label{sec:bdl}
+
+Standard deep networks are trained to a single point estimate of the weights
+and are notoriously overconfident, especially on inputs unlike their training
+data. Bayesian deep learning seeks a posterior over the weights so that
+predictions come with honest uncertainty. Exact inference is hopeless---the
+posterior over millions of weights is wildly intractable---so the field relies
+on the approximations of this chapter and a few pragmatic shortcuts.
+
+\begin{itemize}
+  \item \textbf{Weight uncertainty via VI.} Place a distribution over each
+  weight and fit it by maximizing the ELBO, as in Bayes by Backprop. This is
+  black-box VI with the reparameterization trick applied to network weights.
+  \item \textbf{MC dropout.} Keep dropout \emph{active at test time} and average
+  predictions over many stochastic forward passes. Remarkably, this can be
+  interpreted as approximate variational inference, turning an ordinary
+  regularizer into a nearly free uncertainty estimate.
+  \item \textbf{Deep ensembles.} Train several networks from different random
+  initializations and treat their spread as predictive uncertainty. Though not
+  Bayesian by design, ensembles are simple, parallelizable, and often give the
+  best-calibrated uncertainty in practice.
+\end{itemize}
+
+\begin{keyidea}
+The theme uniting this chapter is that a point estimate answers ``what is the
+best guess?'' while the Bayesian posterior answers ``what do we know, and how
+sure are we?'' From conjugate updates to Gaussian processes to Bayesian neural
+networks, the machinery differs but the goal is constant: to compute, or
+faithfully approximate, the posterior distribution $p(\theta\mid\mathcal{D})$ and
+the predictions that follow from it. Point estimation is the special case where
+we throw that uncertainty away.
+\end{keyidea}
+
+\section*{Summary}
+
+We began with Bayes' rule and the distinction between belief-based Bayesian
+reasoning and frequency-based frequentist reasoning. Conjugate priors give
+closed-form posterior updates and reveal the recurring ``prior as pseudo-counts,
+posterior as prior plus data'' pattern. Graphical models---directed Bayesian
+networks and undirected Markov random fields---encode conditional independence
+so that high-dimensional joints factorize into tractable pieces, with
+d-separation and graph separation as the respective independence-reading rules.
+Expectation--Maximization maximizes latent-variable likelihoods through the
+ELBO, and specializes to Baum--Welch for HMMs; the forward--backward, Viterbi,
+and Baum--Welch algorithms solve the three HMM problems, while the Kalman filter
+handles the linear--Gaussian continuous case with recursive conjugate updates.
+Because the evidence integral is intractable for almost all interesting models,
+we turn to approximation: MCMC constructs a Markov chain whose stationary
+distribution is the posterior (Metropolis--Hastings, Gibbs, HMC/NUTS, judged by
+$\hat{R}$ and ESS), while variational inference recasts inference as ELBO
+maximization, trading exactness for speed and characteristically
+underestimating uncertainty. Gaussian processes place priors over functions and
+deliver calibrated predictive uncertainty at cubic cost, and Bayesian deep
+learning brings these ideas to neural networks through variational weights, MC
+dropout, and deep ensembles.

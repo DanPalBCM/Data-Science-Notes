@@ -1,0 +1,1411 @@
+\chapter{Frontier Topics in Artificial Intelligence}
+\label{ch:frontier}
+
+The preceding chapters built up the machinery of machine learning from first
+principles: linear algebra and probability, the bias--variance tradeoff, the
+optimization methods that fit models, and the deep networks---culminating in the
+transformer---that dominate modern practice. This final chapter turns to the
+\emph{frontier}: the systems, techniques, and open problems that define
+artificial intelligence as it stands in early 2026.
+
+The material here is different in character from the rest of the book. Parts
+I--VI describe ideas that have been stable for years or decades and will remain
+useful for many more. This chapter describes a landscape that is being redrawn
+month by month. Specific models are superseded, benchmarks saturate, and
+best practices shift. We therefore emphasize the \emph{durable principles}---why
+scaling works, what alignment is trying to solve, how retrieval grounds a
+model, what an agent actually is---over any particular system. Where a topic is
+genuinely unsettled or moving fast, we say so explicitly rather than pretending
+to a certainty that does not exist.
+
+A word of calibration before we begin. It is easy, reading about frontier AI, to
+oscillate between two errors: dismissing large language models as ``stochastic
+parrots'' that merely memorize, or ascribing to them a general intelligence they
+do not possess. The honest position is more interesting and more useful. These
+systems exhibit capabilities that genuinely surprised the researchers who built
+them; they also fail in ways that reveal they are not reasoning the way humans
+do. A practitioner's job is to understand both the capabilities and the
+failure modes precisely enough to build systems that work.
+
+\section{Large Language Models: The Transformer at Scale}
+\label{sec:llms}
+
+A large language model (LLM) is, at its core, a very large neural network
+trained to predict the next token in a sequence of text. That one-sentence
+description is almost complete, and almost completely fails to convey why such
+models are interesting. The surprise of the last several years is that this
+simple objective, applied to enough data with enough parameters, produces
+systems that can write code, summarize documents, translate languages, answer
+questions, and carry on coherent multi-turn conversations---none of which was
+explicitly programmed in.
+
+\subsection{Decoder-Only Architecture}
+
+The deep-learning material of Part~V introduces the transformer in its original
+encoder--decoder form, designed for machine translation. Modern LLMs almost universally use a stripped-down variant: the
+\emph{decoder-only} transformer. It consists of a stack of identical layers,
+each containing a masked self-attention sublayer and a position-wise
+feed-forward network, with residual connections and layer normalization around
+each.
+
+\begin{definition}[Decoder-only transformer]
+A decoder-only transformer maps a sequence of token embeddings
+$\vect{x}_1, \dots, \vect{x}_n \in \R^{d}$ to a sequence of output
+distributions over the vocabulary. Each layer applies
+\[
+  \vect{h}' = \vect{h} + \mathrm{Attn}(\mathrm{LN}(\vect{h})), \qquad
+  \vect{h}'' = \vect{h}' + \mathrm{FFN}(\mathrm{LN}(\vect{h}')),
+\]
+where $\mathrm{Attn}$ is \emph{causally masked} multi-head self-attention,
+$\mathrm{FFN}$ is a two-layer MLP applied identically at each position, and
+$\mathrm{LN}$ is layer normalization. The final layer's outputs are projected
+to vocabulary logits and passed through a softmax.
+\end{definition}
+
+The single most important architectural detail is the \emph{causal mask}.
+Self-attention lets each position attend to (draw information from) other
+positions. In a decoder-only model, position $i$ may attend only to positions
+$j \le i$: the past and present, never the future. This is what makes the model
+usable for generation---when predicting token $i$, it cannot ``cheat'' by
+looking at the answer.
+
+Recall the attention operation itself. Given queries $Q$, keys $K$, and values
+$V$ (each a matrix whose rows are per-position vectors), scaled dot-product
+attention computes
+\[
+  \mathrm{Attention}(Q, K, V) = \mathrm{softmax}\!\left(
+    \frac{Q K\T}{\sqrt{d_k}} + M \right) V,
+\]
+where $d_k$ is the dimension of each key and $M$ is the causal mask: $M_{ij} = 0$
+for $j \le i$ and $M_{ij} = -\infty$ for $j > i$. The $-\infty$ entries become
+zero after the softmax, so future positions contribute nothing. The
+$1/\sqrt{d_k}$ factor keeps the dot products from growing too large in
+magnitude---without it, the softmax saturates and gradients vanish.
+
+Multi-head attention runs $h$ such operations in parallel with different learned
+projections of $Q$, $K$, $V$, then concatenates the results. Intuitively,
+different heads specialize: some track syntactic relationships, some copy
+information from earlier in the sequence, some attend to the most recent token.
+The feed-forward network, typically expanding to $4d$ hidden units and back,
+provides the bulk of the model's parameters and is where much of the ``knowledge''
+is now believed to reside.
+
+\begin{remark}[Why decoder-only won]
+The encoder--decoder split made sense for translation, where a source sentence
+is fully available before generation begins. But most language tasks can be
+recast as ``continue this text'': a question and its answer, an instruction and
+its completion, a document and its summary all become one sequence. The
+decoder-only model, trained on the single objective of next-token prediction
+over such sequences, is strikingly general. Simplicity plus scale beat
+architectural cleverness---a recurring theme of this chapter.
+\end{remark}
+
+\subsection{Tokenization}
+
+A neural network operates on numbers, not characters. \emph{Tokenization} is the
+process of chopping raw text into a sequence of discrete tokens drawn from a
+fixed vocabulary (typically 30{,}000 to 200{,}000 entries), each mapped to an
+integer index and then to a learned embedding vector.
+
+Naive choices are unsatisfactory. Character-level tokenization yields very long
+sequences and forces the model to relearn spelling from scratch. Word-level
+tokenization produces an enormous vocabulary, cannot handle out-of-vocabulary
+words, and wastes capacity on rare terms. The dominant compromise is
+\emph{subword} tokenization, which represents common words as single tokens and
+rare words as sequences of subword pieces.
+
+\begin{definition}[Byte-Pair Encoding (BPE)]
+BPE builds a subword vocabulary by starting from individual bytes (or
+characters) and repeatedly merging the most frequent adjacent pair into a new
+token, until the vocabulary reaches a target size. At inference time, text is
+segmented greedily using the learned merge rules.
+\end{definition}
+
+For example, the word \texttt{tokenization} might split into
+\texttt{token}, \texttt{ization}, while a rare technical term splits into more,
+smaller pieces. The closely related \emph{SentencePiece} and \emph{WordPiece}
+schemes use similar ideas; SentencePiece treats the input as a raw stream
+(including spaces as a special symbol), which makes it language-agnostic and
+avoids depending on whitespace-based pre-tokenization.
+
+Tokenization has practical consequences that surprise newcomers:
+\begin{itemize}
+  \item \textbf{Token counts are not word counts.} A rough rule of thumb for
+        English is that one token is about $0.75$ words, or four characters, but
+        this varies enormously. Code, non-English text, and unusual formatting
+        can be far less efficient.
+  \item \textbf{Arithmetic and spelling are hard.} Because numbers and words are
+        chunked into subword pieces in ways that do not respect digit or letter
+        boundaries, models have historically struggled with tasks like
+        multiplying large numbers or counting letters in a word.
+  \item \textbf{The tokenizer is model-specific.} Two models with different
+        tokenizers will report different token counts for the same text, and
+        pricing (which is per-token) differs accordingly. When a task depends on
+        exact counts, use the model's own tokenizer or token-counting endpoint
+        rather than a generic approximation.
+\end{itemize}
+
+\subsection{Autoregressive Next-Token Prediction}
+
+Training an LLM is conceptually a supervised learning problem, though the labels
+come for free from the text itself---this is why it is often called
+\emph{self-supervised}. Given a corpus, we form training examples by taking each
+token as the target and all preceding tokens as the input.
+
+\begin{definition}[Language modeling objective]
+Given a sequence of tokens $x_1, \dots, x_n$, an autoregressive language model
+factorizes the joint probability as
+\[
+  \Prob(x_1, \dots, x_n) = \prod_{i=1}^{n} \Prob(x_i \mid x_1, \dots, x_{i-1}; \theta),
+\]
+and is trained to minimize the negative log-likelihood (cross-entropy)
+\[
+  \mathcal{L}(\theta) = -\sum_{i=1}^{n} \log \Prob(x_i \mid x_{<i}; \theta).
+\]
+\end{definition}
+
+The causal mask lets the model compute all $n$ conditional distributions in a
+single forward pass during training: position $i$'s output is the prediction for
+$x_{i+1}$, and it depends only on $x_1, \dots, x_i$. This parallelism over the
+sequence is a key reason transformers train efficiently on modern hardware,
+unlike recurrent networks which must process tokens one at a time.
+
+The exponentiated per-token cross-entropy is the \emph{perplexity}, a standard
+intrinsic measure of a language model's quality:
+\[
+  \mathrm{PPL} = \exp\!\left( \frac{1}{n} \sum_{i=1}^{n}
+    -\log \Prob(x_i \mid x_{<i}; \theta) \right).
+\]
+Perplexity is the effective number of equally likely next tokens the model is
+choosing among; lower is better. It correlates with downstream capability but is
+not a substitute for task evaluation, a point we return to in
+Section~\ref{sec:evaluation}.
+
+\subsection{Context Windows}
+
+The \emph{context window} is the maximum number of tokens the model can attend to
+at once---its working memory. Everything the model ``knows'' about the current
+task must fit within this window: the system instructions, the conversation
+history, any retrieved documents, and the response being generated.
+
+Early transformer LLMs had context windows of 512 or 1024 tokens. As of 2026,
+frontier models commonly support context windows of hundreds of thousands of
+tokens, and some reach one million or more. This expansion matters: a
+million-token window can hold an entire codebase, a long book, or hours of
+transcribed conversation.
+
+\begin{remark}[Context is not free]
+The naive cost of self-attention is quadratic in sequence length: attending
+every position to every other position requires $O(n^2)$ operations and memory.
+A one-million-token context is therefore vastly more expensive than a
+thousand-token one, and long contexts strain memory even with the efficiency
+techniques of Section~\ref{sec:efficiency}. Moreover, models do not use long
+contexts uniformly well---the empirically observed ``lost in the middle''
+phenomenon shows accuracy degrading for information placed in the middle of a
+long context rather than at the beginning or end. A larger window is a
+capability, not a guarantee that all of it is used effectively.
+\end{remark}
+
+\section{Scaling Laws}
+\label{sec:frontier-scaling}
+
+Perhaps the most consequential empirical discovery of modern AI is that the
+performance of language models improves \emph{predictably} as we increase three
+quantities: the number of parameters $N$, the amount of training data $D$
+(measured in tokens), and the compute budget $C$ (measured in floating-point
+operations). These relationships are the \emph{scaling laws}, and they turned
+model development from guesswork into something closer to engineering.
+
+\subsection{Power-Law Scaling}
+
+Kaplan et al. (2020) found that the cross-entropy loss $L$ of a language model
+falls as a power law in each of $N$, $D$, and $C$, over many orders of
+magnitude, when the other factors are not bottlenecks:
+\[
+  L(N) \approx \left( \frac{N_c}{N} \right)^{\alpha_N}, \qquad
+  L(D) \approx \left( \frac{D_c}{D} \right)^{\alpha_D}, \qquad
+  L(C) \approx \left( \frac{C_c}{C} \right)^{\alpha_C},
+\]
+where the exponents $\alpha$ are small positive constants (empirically around
+$0.05$--$0.10$) and the $N_c, D_c, C_c$ are constants. On a log--log plot, loss
+versus scale is a straight line---a striking regularity that holds across many
+orders of magnitude.
+
+The practical implication is profound: before training a large model, one can
+estimate its loss from small-scale experiments and extrapolate. This is why
+frontier labs run extensive ``scaling suites'' of small models to predict the
+behavior of a large one before committing the enormous compute a single large
+training run requires.
+
+\subsection{Compute-Optimal Scaling: The Chinchilla Result}
+
+Kaplan's original work suggested that, given more compute, one should spend it
+disproportionately on more parameters. In 2022, the \emph{Chinchilla} paper
+(Hoffmann et al.) revisited this and reached a different, hugely influential
+conclusion: for a fixed compute budget, parameters and data should be scaled
+\emph{together}, roughly in equal proportion.
+
+\begin{keyidea}
+Given a fixed compute budget $C$, the loss-minimizing allocation grows the
+model size $N$ and the training-data size $D$ at approximately the same rate:
+$N \propto C^{a}$ and $D \propto C^{b}$ with $a \approx b \approx 0.5$. A useful
+heuristic from the Chinchilla analysis is that a compute-optimal model is
+trained on roughly $20$ tokens per parameter. Many earlier large models were
+\emph{undertrained}: too big for the data they saw.
+\end{keyidea}
+
+Chinchilla itself demonstrated this by training a $70$-billion-parameter model
+on far more data than the $175$-billion-parameter models of the time, and
+outperforming them---while being cheaper to run at inference. The lesson
+reshaped the field: bigger is not automatically better; the \emph{balance}
+between size and data is what matters for a given compute budget.
+
+A second-order refinement has since become dominant in practice. Chinchilla
+optimizes for training compute alone. But a deployed model is trained once and
+run billions of times, so \emph{inference} cost matters enormously. This favors
+training a somewhat smaller model on \emph{more} data than the training-optimal
+point---accepting a slightly higher training cost to get a model that is cheaper
+to serve. This is why many strong recent models are relatively small (by
+parameter count) but trained on trillions of tokens.
+
+\begin{example}[Reading a scaling law]
+Suppose small-scale experiments fit $L(C) \approx 2.0 + (10^{20}/C)^{0.05}$
+(nats per token, schematically). Doubling the compute from $C$ to $2C$ reduces
+the reducible part of the loss by a factor $2^{-0.05} \approx 0.966$---a
+$3.4\%$ relative reduction. The small exponent explains why frontier progress
+demands \emph{order-of-magnitude} increases in compute: each incremental
+improvement in loss costs exponentially more. It also explains the irreducible
+term ($2.0$ here): loss cannot fall below the entropy of language itself.
+\end{example}
+
+\subsection{Emergent Abilities and the Debate Around Them}
+
+As models scale, they sometimes appear to acquire new capabilities
+\emph{abruptly}: a task on which small models perform at chance is suddenly
+solved once the model crosses some size threshold. Multi-step arithmetic,
+in-context learning of novel tasks, and certain kinds of reasoning were reported
+as such ``emergent abilities.''
+
+This claim is genuinely contested, and the disagreement is instructive. A 2023
+analysis (Schaeffer et al.) argued that many apparent emergences are artifacts
+of the \emph{metric}: a harsh, all-or-nothing scoring rule (like exact-match
+accuracy on a long computation) can turn smooth underlying improvement into an
+apparent sharp jump. Under a smoother metric, the same capability improves
+gradually. The rebuttal is that some emergences persist even under smooth
+metrics, and that the practically relevant question---``can the model do the
+task well enough to use?''---is often genuinely threshold-like.
+
+\begin{remark}[What to take away]
+Whether or not ``emergence'' is the right word, two facts are not in dispute.
+First, scaling reliably improves capability across a broad range of tasks.
+Second, \emph{which specific new tasks} a given scale-up will unlock is hard to
+predict in advance. This unpredictability is a live safety and forecasting
+concern (Section~\ref{sec:safety}): we cannot fully anticipate what a
+substantially larger model will be able to do until we build and test it.
+\end{remark}
+
+\section{Pretraining and Data}
+\label{sec:pretraining}
+
+If architecture and scale set the ceiling on a model's capability, the training
+data determines whether it reaches that ceiling. The pretraining corpus of a
+frontier LLM is a curated blend of web pages, books, code, academic papers,
+reference works, and more, typically totaling trillions of tokens.
+
+\subsection{Web-Scale Corpora}
+
+The backbone of most pretraining data is a filtered snapshot of the public web,
+supplemented with higher-quality curated sources. Raw web text is extremely
+noisy---boilerplate, spam, machine-generated content, duplicated pages, and
+low-quality writing abound---so a large fraction of the engineering effort goes
+into cleaning it. Common pipeline stages include:
+\begin{itemize}
+  \item \textbf{Language identification and filtering}, to select the desired
+        languages.
+  \item \textbf{Quality classification}, often a lightweight model trained to
+        distinguish curated, human-written prose (e.g., reference text) from
+        low-quality web dumps.
+  \item \textbf{Deduplication} at the document and passage level.
+  \item \textbf{Safety and toxicity filtering}, and removal of personally
+        identifiable information where feasible.
+  \item \textbf{Decontamination}, removing text that overlaps with evaluation
+        benchmarks (Section~\ref{sec:evaluation}).
+\end{itemize}
+
+\subsection{Deduplication and Data Quality}
+
+Deduplication deserves special emphasis because its benefits are large and
+somewhat counterintuitive. Duplicated text---the same passage appearing many
+times across the corpus---causes two problems: it wastes training compute
+(the model sees the same content repeatedly instead of new content) and it
+encourages verbatim memorization, which harms generalization and creates
+privacy and copyright hazards. Empirically, aggressive deduplication improves
+model quality and reduces memorization even when the total token count falls.
+
+\begin{keyidea}
+Data quality can matter as much as data quantity. A smaller, carefully filtered
+and deduplicated corpus can train a better model than a larger, noisier one. The
+adage ``garbage in, garbage out'' from Part~II applies at the frontier too---the
+scale merely changes what the filtering pipeline must handle.
+\end{keyidea}
+
+A pressing modern concern is \emph{data contamination in reverse}: as the web
+fills with AI-generated text, future models risk training on the outputs of
+prior models, a feedback loop sometimes called ``model collapse'' when it
+degrades diversity. Whether this becomes a serious limitation, and how to detect
+and filter synthetic text, is an active research question. At the same time,
+\emph{deliberately} generated synthetic data---for example, verified solutions
+to math and coding problems---has become an important and beneficial ingredient.
+The distinction is between uncontrolled contamination and curated synthesis.
+
+\section{Adaptation: Fine-Tuning and Parameter-Efficient Methods}
+\label{sec:adaptation}
+
+A pretrained ``base'' model is a powerful next-token predictor but an awkward
+assistant. Prompted with a question, it might continue with more questions
+(because that is a plausible continuation of the text) rather than answering.
+\emph{Adaptation} bridges the gap between raw language modeling and useful
+behavior.
+
+\subsection{Supervised Fine-Tuning and Instruction Tuning}
+
+The first adaptation step is usually \emph{supervised fine-tuning} (SFT):
+continuing to train the base model on a curated dataset of desired
+input--output pairs, using the same next-token objective but now on examples
+that demonstrate the target behavior.
+
+\emph{Instruction tuning} is SFT on a broad, diverse collection of
+(instruction, response) pairs spanning many task types---summarize this, write
+code for that, explain this concept, follow this format. The remarkable finding
+is that instruction tuning \emph{generalizes}: a model fine-tuned to follow a
+wide variety of instructions becomes able to follow \emph{new} instructions it
+never saw in training. It learns the general skill of ``do what the user asks,''
+not just the specific tasks in the dataset.
+
+\begin{remark}[SFT is cheap relative to pretraining]
+Pretraining consumes the overwhelming majority of the total compute. SFT
+operates on thousands to millions of examples---orders of magnitude less---and
+so is far cheaper. This asymmetry is why a single expensive base model can be
+adapted many times for many purposes, and why the open-source ecosystem
+(Section~\ref{sec:ecosystem}) revolves around fine-tuning released base models.
+\end{remark}
+
+\subsection{Parameter-Efficient Fine-Tuning}
+
+Full fine-tuning updates every parameter of the model, which requires storing a
+complete copy of the (huge) model for each task and enough memory to hold
+gradients and optimizer state for all parameters. \emph{Parameter-efficient
+fine-tuning} (PEFT) methods avoid this by updating only a small number of
+parameters while freezing the rest.
+
+The dominant PEFT method is \emph{Low-Rank Adaptation} (LoRA). Its insight is
+that the \emph{change} to a weight matrix induced by fine-tuning tends to have
+low intrinsic rank, so it can be represented compactly.
+
+\begin{definition}[LoRA]
+For a frozen pretrained weight matrix $W_0 \in \R^{d \times k}$, LoRA
+parameterizes the fine-tuned weight as
+\[
+  W = W_0 + \Delta W = W_0 + B A,
+\]
+where $B \in \R^{d \times r}$ and $A \in \R^{r \times k}$ with rank
+$r \ll \min(d, k)$. Only $A$ and $B$ are trained; $W_0$ stays fixed. The number
+of trainable parameters drops from $dk$ to $r(d + k)$.
+\end{definition}
+
+With $r$ as small as $8$ or $16$, LoRA can match full fine-tuning on many tasks
+while training a tiny fraction of the parameters. Because the base model is
+untouched, one base model can serve many LoRA ``adapters,'' swapped in at
+inference time, and adapters are small enough (megabytes, not gigabytes) to
+store and share freely.
+
+\emph{QLoRA} pushes this further by quantizing the frozen base model to $4$ bits
+while training LoRA adapters in higher precision on top, dramatically reducing
+the memory needed to fine-tune large models---bringing fine-tuning of very
+large models within reach of a single GPU.
+
+Other PEFT approaches include \emph{adapters} (small trainable modules inserted
+between existing layers), \emph{prefix tuning} and \emph{prompt tuning}
+(prepending trainable ``virtual token'' vectors to the input while freezing the
+model entirely). They trade off differently between parameter count, quality,
+and inference overhead, but LoRA and its variants are the most widely used as of
+2026.
+
+\section{Alignment: Making Models Helpful, Harmless, and Honest}
+\label{sec:alignment}
+
+Instruction tuning teaches a model to follow instructions, but it does not
+directly optimize for the qualities we actually want: responses that are
+helpful, that avoid harm, and that are honest about uncertainty. These are
+often hard to specify with a fixed dataset---we know a good response when we see
+one more easily than we can write a rule for it. \emph{Alignment} techniques
+optimize models against human (or AI) \emph{preferences} rather than fixed
+targets. The informal shorthand for the goals is the ``three H's'':
+helpfulness, harmlessness, and honesty.
+
+\subsection{Reinforcement Learning from Human Feedback}
+
+The classic alignment pipeline is \emph{reinforcement learning from human
+feedback} (RLHF). It has three stages.
+
+\begin{enumerate}
+  \item \textbf{Supervised fine-tuning} produces an initial instruction-following
+        model (Section~\ref{sec:adaptation}).
+  \item \textbf{Reward modeling.} The SFT model generates multiple responses to
+        each of many prompts. Human annotators rank or compare these responses.
+        A \emph{reward model} $r_\phi$ is trained to predict human preferences:
+        given a prompt $x$ and a response $y$, it outputs a scalar score. Under
+        the Bradley--Terry model of pairwise preference, if $y_w$ is preferred to
+        $y_l$, the reward model is trained to maximize
+        \[
+          \log \sigma\!\big( r_\phi(x, y_w) - r_\phi(x, y_l) \big),
+        \]
+        where $\sigma$ is the logistic function.
+  \item \textbf{Policy optimization.} The language model (the ``policy'') is
+        fine-tuned with reinforcement learning to maximize the reward model's
+        score, typically using \emph{Proximal Policy Optimization} (PPO). A
+        crucial ingredient is a penalty that keeps the policy close to the SFT
+        model, so it does not drift into degenerate text that games the reward
+        model. The objective is
+        \[
+          \max_{\theta}\; \E_{x,\, y \sim \pi_\theta}\big[ r_\phi(x, y) \big]
+          - \beta\, \KL\!\big( \pi_\theta(\cdot \mid x) \,\|\, \pi_{\mathrm{ref}}(\cdot \mid x) \big),
+        \]
+        where $\pi_{\mathrm{ref}}$ is the frozen SFT reference policy and $\beta$
+        controls the strength of the KL penalty.
+\end{enumerate}
+
+RLHF was the technique that made LLMs into usable assistants---it is largely
+responsible for the leap from ``impressive but erratic text generator'' to
+``reliable conversational assistant.''
+
+\begin{remark}[Reward hacking]
+The KL penalty is not a technicality; it is essential. The reward model is an
+imperfect proxy for true human preference, and an unconstrained optimizer will
+find and exploit its flaws---producing responses that score highly but are
+actually bad (excessively long, sycophantic, or superficially confident). This
+is \emph{reward hacking}, a specific instance of Goodhart's law: when a measure
+becomes a target, it ceases to be a good measure. Much of the art of RLHF is
+preventing the policy from wandering into these adversarial regions of the
+reward model.
+\end{remark}
+
+\subsection{RLAIF and Constitutional AI}
+
+Human preference labeling is slow, expensive, and hard to scale. \emph{RL from
+AI Feedback} (RLAIF) replaces some or all of the human labelers with an AI model
+that judges responses according to a set of principles. This trades some fidelity
+for enormous gains in scale and consistency.
+
+\emph{Constitutional AI} (Bai et al., 2022) is a well-known instantiation. A
+written ``constitution''---a set of natural-language principles---guides the
+model to critique and revise its own responses (a self-improvement supervised
+phase), and then to provide the preference labels for a reinforcement-learning
+phase. The result is a model whose behavior is shaped by an explicit, auditable
+set of principles rather than by opaque aggregated human judgments. This makes
+the value specification more transparent and easier to iterate on.
+
+\subsection{Direct Preference Optimization}
+
+PPO-based RLHF is complex: it requires training and serving a separate reward
+model, running an on-policy RL loop, and carefully tuning many
+hyperparameters. \emph{Direct Preference Optimization} (DPO, Rafailov et al.,
+2023) achieves a similar effect with a much simpler recipe that skips the
+explicit reward model and the RL loop entirely.
+
+\begin{keyidea}
+DPO's insight is that the RLHF objective has a closed-form relationship between
+the optimal policy and the reward. This lets one rewrite preference learning as
+a simple classification loss directly on the policy, with no separate reward
+model and no on-policy sampling. Given a preferred response $y_w$ and dispreferred
+$y_l$ for prompt $x$, DPO minimizes
+\[
+  -\log \sigma\!\left(
+    \beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_{\mathrm{ref}}(y_w \mid x)}
+    - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_{\mathrm{ref}}(y_l \mid x)}
+  \right).
+\]
+The policy is trained directly to raise the relative likelihood of preferred
+responses over dispreferred ones, staying anchored to the reference policy.
+\end{keyidea}
+
+DPO's simplicity made preference tuning far more accessible, and it spawned a
+family of variants (IPO, KTO, ORPO, and others) that adjust the loss to address
+specific failure modes such as overfitting to the preference margin. The broader
+picture as of 2026 is that both direct methods (DPO-style) and RL-based methods
+(PPO-style, and newer on-policy variants) are in active use; which is best
+depends on the setting, and this remains an area of rapid methodological
+development.
+
+\section{Inference and Decoding}
+\label{sec:llm-inference}
+
+A trained model outputs, at each step, a probability distribution over the next
+token. \emph{Decoding} is the procedure for turning that stream of distributions
+into actual text. The choice of decoding strategy substantially affects output
+quality, diversity, and cost.
+
+\subsection{Sampling Strategies}
+
+\begin{description}
+  \item[Greedy decoding] picks the single most probable token at each step.
+        Fast and deterministic, but prone to repetitive, bland text and to
+        getting stuck in loops.
+  \item[Beam search] maintains the $k$ most probable partial sequences,
+        expanding all of them at each step. It finds higher-probability
+        \emph{sequences} than greedy decoding, which helps for tasks with a
+        single correct answer (like translation) but tends to produce generic
+        text for open-ended generation.
+  \item[Temperature sampling] samples from the distribution after rescaling the
+        logits by a temperature $T$: $\Prob(x_i) \propto \exp(z_i / T)$. As
+        $T \to 0$ this approaches greedy decoding; $T = 1$ is the model's native
+        distribution; $T > 1$ flattens the distribution, increasing randomness
+        and diversity.
+  \item[Top-$k$ sampling] restricts sampling to the $k$ most probable tokens,
+        renormalizing over them. This prevents rare, low-quality tokens from
+        being selected.
+  \item[Top-$p$ (nucleus) sampling] restricts sampling to the smallest set of
+        tokens whose cumulative probability exceeds $p$. Unlike top-$k$, the size
+        of this ``nucleus'' adapts to the shape of the distribution: broad when
+        the model is uncertain, narrow when it is confident.
+\end{description}
+
+In practice, temperature combined with top-$p$ is a common default for
+open-ended generation. For tasks demanding a single correct answer, low
+temperature or greedy decoding is preferred. There is no universally best
+setting; it is a task-dependent tradeoff between coherence and diversity.
+
+\begin{remark}[Determinism is not guaranteed]
+Even at temperature $0$, LLM outputs may not be perfectly reproducible.
+Floating-point non-associativity, parallel reduction order on GPUs, and
+batching effects can cause tiny numerical differences that occasionally change
+which token is selected. Code that depends on bitwise-identical outputs across
+runs is fragile.
+\end{remark}
+
+\subsection{The KV Cache}
+
+Autoregressive generation is inherently sequential: each new token depends on
+all previous ones. Naively, generating token $n$ would require recomputing
+attention over the entire prefix from scratch---an $O(n)$ recomputation at every
+step, $O(n^2)$ total. The \emph{KV cache} avoids this.
+
+\begin{keyidea}
+During generation, the key and value vectors computed for each past token do not
+change. The KV cache stores them so that generating a new token requires
+computing attention only between the \emph{new} query and the cached keys and
+values, rather than recomputing everything. This turns per-step cost from
+growing-with-context into (roughly) constant, and is the single most important
+inference optimization for autoregressive LLMs.
+\end{keyidea}
+
+The KV cache's cost is memory: it grows linearly with the sequence length and
+the number of layers and heads, and for long contexts it can dominate memory
+usage---often exceeding the memory of the model weights themselves. This is why
+long-context inference is memory-bound, and why KV-cache compression
+(Section~\ref{sec:efficiency}) is an active area.
+
+\subsection{Speculative Decoding and Quantization}
+
+\emph{Speculative decoding} accelerates generation using a small, fast ``draft''
+model to propose several tokens ahead, which the large ``target'' model then
+verifies in a single parallel forward pass. Because verification is parallel and
+cheap relative to sequential generation, and because the draft model is often
+right, this yields a speedup with \emph{no change} to the output distribution:
+the target model accepts a drafted token only if it matches what it would have
+sampled anyway. It is a rare free lunch---faster inference at identical quality.
+
+\emph{Quantized inference} reduces the numerical precision of the model's
+weights (and sometimes activations) from $16$-bit floats to $8$-bit or $4$-bit
+integers. This shrinks memory footprint and speeds up the memory-bound matrix
+multiplications that dominate LLM inference. Modern quantization schemes lose
+remarkably little quality, making it possible to run large models on modest
+hardware. The tradeoff is a small, task-dependent degradation that must be
+measured rather than assumed negligible.
+
+\section{Prompting and In-Context Learning}
+\label{sec:prompting}
+
+One of the most surprising properties of large language models is
+\emph{in-context learning}: the ability to perform a new task from a description
+or a few examples supplied \emph{in the prompt}, with no gradient updates and no
+change to the model's weights. The model ``learns'' the task purely from the
+context.
+
+\subsection{Zero-Shot and Few-Shot Prompting}
+
+\emph{Zero-shot} prompting simply describes the task: ``Classify the sentiment
+of this review as positive or negative.'' \emph{Few-shot} prompting includes a
+handful of worked examples before the actual query:
+\begin{lstlisting}[language=,caption={A few-shot prompt.}]
+Review: "Loved it, would buy again." Sentiment: positive
+Review: "Broke after one day." Sentiment: negative
+Review: "Exactly as described, fast shipping." Sentiment:
+\end{lstlisting}
+The examples act as a specification of the task and its output format. Few-shot
+prompting often substantially outperforms zero-shot, especially for tasks with a
+specific desired format, though the strongest instruction-tuned models have
+narrowed this gap for many everyday tasks.
+
+\subsection{Chain-of-Thought and Self-Consistency}
+
+For tasks requiring multi-step reasoning---arithmetic word problems, logic
+puzzles---asking the model to produce its answer directly often fails.
+\emph{Chain-of-thought} (CoT) prompting instead asks the model to ``think step
+by step,'' generating intermediate reasoning before the final answer. This
+simple change can dramatically improve accuracy on reasoning tasks.
+
+The intuition is that generating reasoning steps lets the model use its
+autoregressive computation as a scratchpad: each step conditions on the previous
+ones, effectively giving the model more ``compute'' to spend on a hard problem.
+A problem that cannot be solved in a single forward pass may be solvable when
+decomposed across many token generations.
+
+\emph{Self-consistency} improves on CoT by sampling multiple independent
+reasoning chains (at nonzero temperature) and taking a majority vote over their
+final answers. Because there are many valid reasoning paths to a correct answer
+but errors tend to be idiosyncratic, aggregating across chains improves accuracy
+at the cost of extra computation.
+
+\subsection{ReAct and Prompt Engineering}
+
+\emph{ReAct} (Reason + Act) interleaves reasoning steps with \emph{actions}:
+the model reasons about what to do, takes an action (such as querying a tool or
+search engine), observes the result, and continues. This pattern is the
+conceptual bridge from static prompting to the \emph{agents} of
+Section~\ref{sec:agents}, and it grounds the model's reasoning in external
+observations rather than leaving it to reason in a vacuum.
+
+The broader craft of \emph{prompt engineering}---writing prompts that reliably
+elicit good behavior---has matured into a set of pragmatic principles:
+\begin{itemize}
+  \item Be specific and explicit about the task, the desired format, and any
+        constraints. Ambiguity in, ambiguity out.
+  \item Provide relevant context and, where helpful, examples.
+  \item For reasoning tasks, encourage step-by-step thinking.
+  \item Assign a role or perspective when it helps (``You are an expert
+        editor\dots'').
+  \item Iterate empirically: small wording changes can have outsized effects, so
+        test rather than assume.
+\end{itemize}
+
+\begin{remark}[Prompt sensitivity as a warning sign]
+The flip side of prompt engineering's power is a genuine weakness: model outputs
+can be surprisingly sensitive to superficial phrasing that should not matter.
+This brittleness is a reminder that the model is pattern-matching over its
+training distribution, not reasoning about the task in a robust,
+representation-invariant way. A well-engineered application does not rely on a
+single magic prompt; it tests across variations and builds in checks.
+\end{remark}
+
+\section{Reasoning Models and Inference-Time Scaling}
+\label{sec:reasoning}
+
+Chain-of-thought showed that spending more computation \emph{at inference time}
+can improve answers. A major development of 2024--2025 was to make this a
+first-class capability of the model itself, rather than a prompting trick: a new
+class of \emph{reasoning models} (sometimes called ``thinking'' models) that are
+explicitly trained to produce extended internal reasoning before answering.
+
+\subsection{Test-Time Compute}
+
+The central idea is \emph{inference-time scaling} (or ``test-time compute''):
+just as training-time scaling laws relate compute to capability, there is an
+analogous curve relating the amount of computation spent \emph{at inference} on a
+single problem to the quality of the answer. A model allowed to ``think longer''
+---generating a long internal reasoning trace, exploring multiple approaches,
+checking its own work---can solve problems that the same model answering
+immediately cannot.
+
+This reframes a classical tradeoff. Historically, once a model was trained, its
+capability was fixed; the only knob at inference was decoding strategy. Reasoning
+models add a genuine capability dial: spend more compute per query, get better
+answers, up to a point of diminishing returns. For hard problems in mathematics,
+competitive programming, and science, this has produced large measurable gains.
+
+\subsection{Reinforcement Learning on Reasoning}
+
+Reasoning models are trained, in part, with reinforcement learning where the
+reward comes from whether the final answer is \emph{correct}---on tasks like math
+and coding where correctness can be checked automatically. Crucially, the model
+is rewarded for the outcome, and it learns \emph{on its own} to produce long,
+structured reasoning traces---backtracking, verifying intermediate results,
+trying alternative strategies---because those behaviors lead to correct answers.
+The reasoning is emergent from optimizing for correctness, not hand-scripted.
+
+\begin{remark}[A fast-moving and partly opaque area]
+As of 2026 this is one of the most rapidly evolving areas of the field, and
+several aspects remain genuinely unsettled. How far inference-time scaling
+extends, how to allocate a compute budget between training and inference, and how
+much the intermediate ``reasoning'' faithfully reflects the model's actual
+computation (versus being a post-hoc narrative) are all open questions. In
+particular, a model's stated reasoning is not guaranteed to be a faithful account
+of why it produced an answer---a caution that matters for both safety and
+interpretability (Section~\ref{sec:safety}). Treat specific claims in this area
+as provisional.
+\end{remark}
+
+\section{Retrieval-Augmented Generation}
+\label{sec:rag}
+
+An LLM's knowledge is frozen at training time and stored implicitly in its
+weights. This causes two problems: the model cannot know about events after its
+training cutoff (a \emph{freshness} problem), and it may confidently state
+plausible falsehoods when its parametric knowledge is incomplete or wrong (the
+\emph{hallucination} problem, Section~\ref{sec:safety}).
+\emph{Retrieval-augmented generation} (RAG) addresses both by fetching relevant
+external information at query time and supplying it to the model in the context.
+
+\subsection{Motivation and Pipeline}
+
+The RAG pattern is straightforward and powerful: rather than relying on what the
+model memorized, retrieve relevant documents from an external store and let the
+model \emph{ground} its answer in them.
+
+\begin{keyidea}
+RAG separates \emph{knowledge} from \emph{reasoning}. The external store holds
+knowledge that can be updated, audited, and cited; the LLM supplies the language
+understanding and synthesis. Because the answer is grounded in retrieved,
+attributable sources, RAG both keeps information fresh and reduces
+hallucination---and it lets the system point to \emph{where} an answer came from.
+\end{keyidea}
+
+A typical RAG pipeline has an offline indexing phase and an online query phase.
+
+\emph{Indexing (offline).} Source documents are split into \emph{chunks} (see
+below), each chunk is passed through an \emph{embedding model} that maps text to
+a dense vector capturing its semantic content, and the vectors are stored in a
+\emph{vector database} that supports fast nearest-neighbor search.
+
+\emph{Query (online).} The user's query is embedded with the same model; the
+vector database returns the chunks whose embeddings are nearest to the query
+embedding (by cosine similarity or inner product); these chunks are inserted
+into the prompt as context; and the LLM generates an answer grounded in them.
+
+\subsection{Embeddings and Vector Search}
+
+An embedding model maps a piece of text to a vector $\vect{e} \in \R^{d}$ such
+that semantically similar texts have nearby vectors. Similarity is usually
+measured by cosine similarity,
+\[
+  \mathrm{sim}(\vect{u}, \vect{v}) =
+    \frac{\vect{u} \cdot \vect{v}}{\norm{\vect{u}}\, \norm{\vect{v}}},
+\]
+which is invariant to vector magnitude and captures directional (semantic)
+agreement. Retrieval reduces to finding the stored vectors most similar to the
+query vector.
+
+Exact nearest-neighbor search is expensive at scale (millions or billions of
+vectors), so vector databases use \emph{approximate nearest-neighbor} (ANN)
+indexes---structures such as hierarchical navigable small-world (HNSW) graphs
+that trade a small amount of recall for enormous speedups. This is the modern
+resurgence of classical similarity-search ideas, now at web scale.
+
+\subsection{Chunking, Reranking, and Hybrid Search}
+
+Several practical choices strongly affect RAG quality:
+
+\begin{description}
+  \item[Chunking] Documents must be split into pieces small enough to embed
+        meaningfully and to fit several into the context, but large enough to be
+        self-contained. Chunks that are too small lose context; too large, they
+        dilute the relevant signal and waste context budget. Overlapping chunks
+        and structure-aware splitting (by paragraph or section) are common
+        refinements.
+  \item[Reranking] The initial vector retrieval is fast but imprecise. A
+        \emph{reranker}---often a more expensive cross-encoder that jointly reads
+        the query and a candidate chunk---rescores the top retrieved candidates
+        for relevance. This two-stage ``retrieve then rerank'' pattern improves
+        precision without the cost of applying the reranker to the whole corpus.
+  \item[Hybrid search] Dense (embedding-based) retrieval captures semantic
+        similarity but can miss exact keyword matches (a specific product code,
+        a rare name). \emph{Hybrid search} combines dense retrieval with
+        traditional sparse keyword search (such as BM25), getting the best of
+        both: semantic recall plus exact-match precision.
+\end{description}
+
+\subsection{Reducing Hallucination, and Advanced Variants}
+
+RAG reduces but does not eliminate hallucination. The model can still misread
+the retrieved context, blend it with incorrect parametric knowledge, or
+confabulate when retrieval returns nothing relevant. Mitigations include
+instructing the model to answer only from the provided context, to say ``I don't
+know'' when the context is insufficient, and to cite the specific passages it
+used---which also makes answers auditable.
+
+Two advanced variants are worth naming briefly, both areas of active development
+as of 2026. \emph{Agentic RAG} lets the model iteratively decide what to
+retrieve, issuing multiple queries and refining them based on what it finds,
+rather than doing a single retrieval up front. \emph{GraphRAG} builds a
+knowledge graph over the corpus and retrieves connected structures rather than
+isolated chunks, which helps with questions requiring information synthesized
+across many documents. Both aim to handle queries that a single flat retrieval
+step handles poorly.
+
+\section{Tool Use and the Model Context Protocol}
+\label{sec:tools}
+
+A language model, on its own, can only produce text. \emph{Tool use} (also
+called \emph{function calling}) extends it to \emph{act}: to call external
+functions, query databases, run code, search the web, or invoke any capability
+exposed to it. This is the mechanism that turns a text generator into a system
+that can affect the world.
+
+\subsection{Function Calling}
+
+The pattern works as follows. The application provides the model with a set of
+\emph{tool definitions}---each a name, a natural-language description, and a
+schema (typically JSON Schema) for its parameters. When the model determines a
+tool would help, instead of emitting a normal text response it emits a
+structured request to call that tool with specific arguments. The application
+executes the tool, returns the result to the model, and the model continues,
+incorporating the result. This loop---model requests a tool, application
+executes it and returns the result, model continues---may repeat several times.
+
+\begin{example}[A weather tool]
+A tool might be defined with name \texttt{get\_weather}, description ``Get the
+current weather for a location,'' and a schema requiring a string
+\texttt{location}. Asked ``What should I wear in Paris today?'', the model emits
+a call \texttt{get\_weather(location="Paris")}. The application runs the actual
+weather lookup, returns ``$12^{\circ}$C, light rain,'' and the model composes a
+grounded answer. The model never accesses the weather itself; it decides
+\emph{when} and \emph{how} to call the tool, and the application does the rest.
+\end{example}
+
+The reliability of tool use rests on the model choosing the right tool at the
+right time and producing arguments that conform to the schema. Strong models do
+this well, and \emph{strict} schema enforcement (constraining the model's output
+to valid JSON matching the schema) can guarantee well-formed arguments.
+
+\subsection{The Model Context Protocol}
+
+As tool use proliferated, a practical problem emerged: every application and
+every model provider defined tools and integrations differently, so connecting a
+model to a new data source or capability meant bespoke integration work each
+time---an $M \times N$ problem between models and tools.
+
+The \emph{Model Context Protocol} (MCP), introduced by Anthropic in late 2024
+and since adopted more broadly, is an open standard that addresses this. It
+defines a common interface---a client--server protocol---by which applications
+expose tools, data resources, and prompts to language models in a uniform way.
+An MCP \emph{server} wraps a capability (a database, a file system, a SaaS API);
+an MCP \emph{client} (inside an AI application) connects to any such server
+through the standard protocol.
+
+\begin{keyidea}
+MCP aims to be, loosely, a ``universal adapter'' for connecting AI models to
+tools and data---turning an $M \times N$ integration problem into $M + N$. Build
+one MCP server for a capability, and any MCP-compatible application can use it;
+build one MCP client, and it can reach any MCP server. As of 2026 MCP has
+significant momentum and growing multi-vendor support, though the ecosystem is
+still maturing and standards in this space continue to evolve.
+\end{keyidea}
+
+\section{AI Agents}
+\label{sec:agents}
+
+Combine an LLM's reasoning, tool use, and memory into a loop, and you get an
+\emph{AI agent}: a system that pursues a goal over multiple steps, deciding for
+itself what to do next based on what it observes. Agents are the frontier's most
+ambitious application pattern and, as of 2026, among its least reliable---the
+gap between demonstration and dependable deployment is real.
+
+\subsection{The Perceive--Plan--Act Loop}
+
+An agent operates in a cycle familiar from classical AI and control theory:
+\begin{enumerate}
+  \item \textbf{Perceive.} Observe the current state---the user's goal, the
+        results of previous actions, information from the environment.
+  \item \textbf{Plan.} Reason about what to do next to make progress toward the
+        goal. This is where chain-of-thought and reasoning
+        (Section~\ref{sec:reasoning}) do their work.
+  \item \textbf{Act.} Take an action, typically by calling a tool
+        (Section~\ref{sec:tools}).
+\end{enumerate}
+The action produces new observations, and the loop repeats until the goal is
+achieved or the agent gives up or is stopped. The LLM is the ``brain'' that does
+the perceiving and planning; tools are its ``hands.''
+
+\subsection{Memory and Planning}
+
+Because an LLM is stateless between calls and limited by its context window,
+agents need \emph{memory} to operate over long horizons. A common design
+distinguishes \emph{short-term memory} (the current context window, holding the
+recent conversation and observations) from \emph{long-term memory} (an external
+store---often a vector database, as in RAG---that the agent can write to and
+read from across sessions). As a task grows long, older context is summarized or
+offloaded to long-term memory to fit within the window.
+
+\emph{Planning} strategies range from simple (react step-by-step, as in ReAct)
+to elaborate (decompose the goal into subtasks, plan a sequence, execute and
+revise). More capable models increasingly plan implicitly through their
+reasoning rather than requiring an explicit external planner.
+
+\subsection{Multi-Agent Systems}
+
+Some architectures use \emph{multiple} agents that collaborate: an
+\emph{orchestrator} agent that decomposes a task and delegates subtasks to
+specialized \emph{sub-agents}, each with its own tools and context. This can
+help by dividing labor, isolating contexts (so one agent's clutter does not
+distract another), and parallelizing independent work. It also adds
+coordination overhead and new failure modes---miscommunication between agents,
+duplicated or conflicting work---so multi-agent designs are not automatically
+better than a single well-constructed agent.
+
+\subsection{Autonomy, Limitations, and Reliability}
+
+Agents span a spectrum of \emph{autonomy}, from a human approving every action,
+to a human in the loop at key decision points, to fully autonomous operation. The
+right level depends on the stakes: reversible, low-cost actions can be automated
+freely; irreversible or high-cost actions (deleting data, sending
+communications, spending money) warrant a human checkpoint.
+
+\begin{remark}[The reliability gap is the central challenge]
+Agents inherit and \emph{compound} the weaknesses of their underlying model.
+An LLM that is right $95\%$ of the time per step is, if steps are independent,
+right on a ten-step task only about $60\%$ of the time---and errors often
+cascade, with a wrong early action leading the agent further astray rather than
+being corrected. Agents can also get stuck in loops, misuse tools, or pursue a
+misunderstood goal with great persistence. As of 2026, agents work well on
+constrained, well-specified tasks with good tooling and verification, and remain
+unreliable on open-ended, long-horizon tasks. Building an agent that is
+\emph{reliable} enough for production---with the right guardrails, verification
+steps, and human oversight---is more engineering than magic, and is where most
+of the practical difficulty lies.
+\end{remark}
+
+\section{Diffusion Models and Generative Media}
+\label{sec:diffusion}
+
+Not all frontier generative AI is about language. A parallel revolution has
+occurred in generating images, audio, and video, driven largely by
+\emph{diffusion models}---a different generative paradigm from the
+autoregressive models of the preceding sections.
+
+\subsection{The Diffusion Idea}
+
+Diffusion models are trained by a deceptively simple recipe. Take a real data
+point (an image) and gradually add Gaussian noise over many steps until it is
+pure noise---this is the fixed \emph{forward process}. Then train a neural
+network to \emph{reverse} this: given a noisy image and the noise level, predict
+the noise that was added (equivalently, predict a slightly less noisy image). To
+generate a new sample, start from pure noise and repeatedly apply the learned
+denoiser, walking backward from noise to a clean image.
+
+\begin{keyidea}
+A diffusion model learns to \emph{denoise}. Generation is iterative denoising:
+start from random noise and repeatedly remove a little of it, guided by the
+learned model, until a coherent sample emerges. The forward (noising) process is
+fixed and requires no learning; all the modeling effort goes into learning the
+reverse (denoising) process. The training objective reduces to a simple
+regression---predict the noise---which is stable and scalable.
+\end{keyidea}
+
+\subsection{Latent Diffusion and Text-to-Image}
+
+Running diffusion directly on high-resolution images (millions of pixels) is
+computationally expensive. \emph{Latent diffusion} (the basis of Stable
+Diffusion and many successors) first uses an autoencoder to compress images into
+a much smaller \emph{latent} space, runs the diffusion process there, and then
+decodes back to pixels. This makes high-resolution generation tractable.
+
+\emph{Text-to-image} models condition the denoising process on a text prompt,
+typically via a text encoder (often a CLIP-style model, Section~\ref{sec:multimodal})
+whose embedding guides generation toward images matching the prompt. The result
+is systems that generate photorealistic or stylized images from natural-language
+descriptions.
+
+\subsection{Text-to-Video and Consistency Models}
+
+\emph{Text-to-video} extends these ideas to the time dimension, generating
+coherent sequences of frames. This is substantially harder---the model must
+maintain consistency of objects, motion, and lighting across frames---and as of
+2026 it is advancing rapidly, with video length, resolution, and coherence
+improving quickly. Treat any specific capability claim here as a fast-moving
+target.
+
+The main practical drawback of diffusion is that generation requires many
+denoising steps (historically tens to hundreds), making it slow.
+\emph{Consistency models} and related distillation techniques train models that
+can produce good samples in very few steps---sometimes a single step---by
+learning to jump directly toward the final result. This is closing the speed gap
+between diffusion and the faster (but often lower-quality) alternatives, and is
+an area of active research.
+
+\section{Multimodal Models}
+\label{sec:multimodal}
+
+Humans perceive the world through multiple senses at once; increasingly, so do
+AI models. \emph{Multimodal} models process and relate more than one type of
+data---text, images, audio, video---within a single system.
+
+\subsection{Vision--Language Models and CLIP}
+
+A foundational multimodal technique is \emph{contrastive} image--text
+pretraining, exemplified by CLIP (Contrastive Language--Image Pretraining,
+Radford et al., 2021). CLIP trains two encoders---one for images, one for
+text---on a huge dataset of image--caption pairs, with an objective that pulls
+the embeddings of matching image--text pairs together and pushes non-matching
+pairs apart in a shared embedding space.
+
+\begin{definition}[Contrastive objective]
+Given a batch of $n$ image--text pairs, let $\vect{u}_i$ be the embedding of
+image $i$ and $\vect{v}_j$ the embedding of text $j$. The contrastive loss
+maximizes the similarity of correct pairs $(\vect{u}_i, \vect{v}_i)$ relative to
+all incorrect pairs within the batch, via a symmetric cross-entropy over the
+similarity matrix (a softmax over $\mathrm{sim}(\vect{u}_i, \vect{v}_j)$ scaled
+by a temperature). The correct pairing is treated as the ``label'' in both the
+image-to-text and text-to-image directions.
+\end{definition}
+
+The shared embedding space is remarkably useful: it enables zero-shot image
+classification (embed the image and candidate label texts, pick the nearest
+label), image--text retrieval, and---crucially---it provides the text-conditioning
+signal for text-to-image diffusion models.
+
+\subsection{Multimodal LLMs and Any-to-Any Models}
+
+Modern \emph{multimodal LLMs} extend a language model to accept non-text inputs,
+typically by encoding an image (or audio) into a sequence of embedding vectors
+that are fed into the transformer alongside the text token embeddings. The model
+can then answer questions about images, read documents and charts, describe
+scenes, and reason over visual and textual information jointly. This
+``vision--language'' capability is now standard in frontier models.
+
+The frontier is \emph{any-to-any} models that accept and produce multiple
+modalities natively---taking in any mix of text, images, and audio, and
+generating any mix in return, within a single unified model rather than a
+pipeline of specialized components. As of 2026 this unification is advancing
+but not complete; capabilities and quality vary by modality and by model.
+
+\section{Mixture-of-Experts}
+\label{sec:moe}
+
+Scaling laws say bigger models are better, but bigger models are more expensive
+to run---every parameter participates in every forward pass. \emph{Mixture-of-experts}
+(MoE) breaks this coupling between model \emph{size} and inference \emph{cost}.
+
+\begin{definition}[Mixture-of-experts layer]
+An MoE layer replaces a single feed-forward network with $E$ parallel
+``expert'' networks and a small \emph{router} (gating network). For each input
+token, the router selects a small number $k$ of experts (often $k = 1$ or $2$),
+and only those experts process the token; their outputs are combined, weighted
+by the router's gating scores. The other $E - k$ experts do no work for that
+token.
+\end{definition}
+
+The key consequence is \emph{sparse activation}: a model may have a very large
+total parameter count (spread across many experts) but activate only a small
+fraction of them per token. This decouples the two quantities that scaling laws
+care about---total parameters (capacity) and active parameters
+(per-token compute).
+
+\begin{keyidea}
+MoE lets a model have the \emph{capacity} of a huge dense model while incurring
+the \emph{inference cost} of a much smaller one, because only a few experts fire
+per token. This is why MoE architectures are prevalent among the largest and most
+capable models as of 2026: they are the practical way to keep scaling total
+parameters without scaling inference cost proportionally.
+\end{keyidea}
+
+MoE brings engineering challenges. The router must be trained to distribute
+tokens across experts without collapsing to using only a few (\emph{load
+balancing}, usually encouraged by an auxiliary loss); memory must hold all
+experts even though only some are active; and distributing experts across many
+accelerators complicates the systems engineering. These are handled well enough
+in practice that MoE is now mainstream, but they are real costs.
+
+\section{State-Space Models}
+\label{sec:ssm}
+
+The transformer's dominance is not absolute, and its quadratic attention cost
+motivates the search for alternatives. \emph{State-space models} (SSMs), notably
+the S4 family and \emph{Mamba}, are the most prominent challenger as of 2026.
+
+An SSM processes a sequence through a linear recurrence with a hidden state,
+inspired by classical continuous-time state-space systems from control theory:
+\[
+  \vect{h}_t = A \vect{h}_{t-1} + B \vect{x}_t, \qquad
+  \vect{y}_t = C \vect{h}_t,
+\]
+where $\vect{h}_t$ is a hidden state summarizing the past. The appeal is
+computational: because it is recurrent, an SSM processes a sequence in time
+\emph{linear} in its length rather than quadratic, and it uses constant memory
+per step during generation (no growing KV cache). The special structure of $A$
+also allows the recurrence to be computed in parallel during training, avoiding
+the sequential bottleneck of ordinary RNNs.
+
+Mamba adds \emph{selectivity}: making the recurrence parameters input-dependent,
+so the model can choose what to remember and what to forget based on content---an
+ability that fixed-parameter SSMs lack and that helps close the quality gap with
+attention.
+
+\begin{remark}[A genuine but unsettled alternative]
+SSMs are compelling for very long sequences, where the transformer's quadratic
+cost bites hardest, and they match or approach transformer quality on many tasks.
+But transformers remain dominant at the frontier as of 2026, and
+\emph{hybrid} architectures that interleave attention layers with SSM layers---to
+get attention's precise recall alongside the SSM's efficiency---are an active and
+promising direction. Whether SSMs, hybrids, or transformers dominate in a few
+years is genuinely open.
+\end{remark}
+
+\section{Evaluating Large Language Models}
+\label{sec:evaluation}
+
+How do we know whether one model is better than another, or whether a model is
+good enough for a task? Evaluating LLMs is far harder than evaluating a classical
+classifier, because their outputs are open-ended and their capabilities are broad.
+Getting evaluation right is one of the field's persistent difficulties, and one of
+its most common sources of self-deception.
+
+\subsection{Benchmarks}
+
+The field relies heavily on standardized \emph{benchmarks}: fixed collections of
+questions with known answers, on which models are scored. Prominent examples
+include MMLU (a broad multiple-choice test of knowledge across dozens of
+subjects), GPQA (deliberately hard, ``Google-proof'' graduate-level science
+questions), and many specialized benchmarks for coding, mathematics, reasoning,
+and safety. Benchmarks make progress measurable and comparisons possible.
+
+They also have serious limitations, and a practitioner must understand them:
+
+\begin{description}
+  \item[Saturation.] As models improve, they approach the ceiling of a
+        benchmark, after which it no longer discriminates between models. The
+        field continually retires saturated benchmarks and introduces harder
+        ones---a moving target.
+  \item[Contamination.] If benchmark questions (or close paraphrases) appear in
+        the training data, a model can score well by memorization rather than
+        capability. Because training corpora are web-scale, avoiding
+        contamination is genuinely hard, and detecting it after the fact is
+        harder still. High benchmark scores must always be read with this caveat.
+  \item[Construct validity.] A benchmark measures performance on \emph{its}
+        questions, which may not represent the task you actually care about. A
+        model that tops a coding benchmark may still fail on your specific
+        codebase.
+\end{description}
+
+\subsection{LLM-as-Judge}
+
+For open-ended outputs (essays, summaries, chatbot responses) there is no single
+correct answer to match against, so automatic scoring is hard. A now-common
+approach is \emph{LLM-as-judge}: use a strong LLM to evaluate the quality of
+another model's outputs, or to compare two outputs and pick the better one. This
+is scalable and correlates reasonably well with human judgment.
+
+It has known biases that must be controlled for: judges can favor longer
+responses, prefer the first option presented (position bias), and favor outputs
+in a style similar to their own. Careful evaluation randomizes order, controls
+for length, and validates the judge against human ratings on a sample. LLM-as-judge
+is a useful tool, not an oracle.
+
+\begin{remark}[Evaluation is a research problem, not a solved one]
+The honest summary is that we do not yet have fully satisfactory ways to measure
+the capabilities of frontier models. Benchmarks are gamed and saturated;
+LLM-judges are biased; human evaluation is expensive and inconsistent. The most
+reliable signal remains careful, task-specific evaluation on data that could not
+have leaked into training---but constructing such evaluations is real work, and
+skipping it is the most common way that teams fool themselves about how good
+their system is.
+\end{remark}
+
+\section{Efficiency at the Frontier}
+\label{sec:efficiency}
+
+Frontier models are enormous, and making them train and run efficiently is a
+first-class engineering discipline. We have already met several efficiency
+techniques---the KV cache, quantization, speculative decoding, MoE, SSMs---and
+gather a few more here.
+
+\subsection{FlashAttention}
+
+The standard attention computation, though $O(n^2)$ in operations, is often
+bottlenecked not by arithmetic but by \emph{memory bandwidth}: reading and
+writing the large intermediate attention matrix to and from GPU high-bandwidth
+memory. \emph{FlashAttention} reorganizes the computation to be
+\emph{IO-aware}. It computes attention in tiles that fit in the GPU's fast
+on-chip memory, using an online softmax that never materializes the full
+$n \times n$ attention matrix in slow memory. The result is exact attention
+(no approximation) that is several times faster and uses memory \emph{linear}
+rather than quadratic in sequence length. It has become a standard component,
+and is a large part of why long-context models are practical at all.
+
+\subsection{Long-Context Methods and KV-Cache Compression}
+
+Beyond FlashAttention, extending context length efficiently involves a family of
+techniques. On the modeling side, improved \emph{positional encodings} (such as
+rotary embeddings and their extensions) and training procedures let models
+generalize to longer sequences than they were primarily trained on. On the
+inference side, the KV cache (Section~\ref{sec:llm-inference}) becomes the memory
+bottleneck for long contexts, motivating \emph{KV-cache compression}: quantizing
+the cached keys and values, sharing keys and values across attention heads
+(grouped-query and multi-query attention, which shrink the cache substantially),
+and evicting cache entries deemed unimportant. These techniques, often combined,
+are what make hundred-thousand- and million-token contexts affordable to serve.
+
+\begin{keyidea}
+Efficiency work does not merely reduce cost---it \emph{enables capabilities}.
+Long context, fast reasoning, and cheap inference are all downstream of efficiency
+techniques. At the frontier, systems engineering and modeling are inseparable:
+what is affordable to run shapes what is possible to build.
+\end{keyidea}
+
+\section{Safety, Risks, and Governance}
+\label{sec:safety}
+
+Powerful, general-purpose AI systems bring risks that range from mundane and
+immediate to speculative and severe. A responsible practitioner must understand
+the failure modes of the systems they build and deploy. This section surveys the
+landscape; it is deliberately sober, neither dismissive nor alarmist.
+
+\subsection{Hallucination}
+
+The most pervasive practical failure of LLMs is \emph{hallucination}: producing
+fluent, confident, and false statements. Because the model is trained to produce
+plausible continuations, not true ones, it will happily invent citations,
+fabricate facts, and misremember details---and, crucially, express them with the
+same confident tone as correct information.
+
+\begin{remark}[Hallucination is intrinsic, not a bug to be fully patched]
+Hallucination follows from what the model is: a probabilistic next-token
+predictor with no internal distinction between ``knowing'' and ``guessing.''
+Techniques like RAG (Section~\ref{sec:rag}), calibrated abstention (``I don't
+know''), and citation reduce it substantially but do not eliminate it. Any
+application where correctness matters must include verification---human review,
+automated checks, or grounding in trusted sources---rather than trusting the
+model's confidence. Treat fluency as no evidence of accuracy.
+\end{remark}
+
+\subsection{Jailbreaks and Prompt Injection}
+
+Aligned models are trained to refuse harmful requests, but this training can be
+circumvented. \emph{Jailbreaks} are adversarial prompts---role-play framings,
+obfuscation, or carefully constructed inputs---that induce a model to bypass its
+safety training. \emph{Prompt injection} is a related and serious problem for
+tool-using systems: malicious instructions hidden in \emph{data} the model
+processes (a web page, an email, a document retrieved via RAG) can hijack the
+model's behavior, causing it to ignore its original instructions and follow the
+attacker's. As agents gain tools and autonomy, prompt injection becomes a genuine
+security vulnerability---an injected instruction in a retrieved document could
+direct an agent to exfiltrate data or take harmful actions. Defenses exist
+(input/output filtering, privilege separation, treating retrieved content as
+untrusted, human confirmation for consequential actions) but no defense is
+complete, and this is an active security research area.
+
+\subsection{Bias and Misuse}
+
+Models trained on human-generated data absorb the biases in that data---social,
+demographic, and cultural. Left unaddressed, this can produce discriminatory or
+skewed outputs, echoing the fairness concerns raised in Part~VI, now at the scale
+of systems used by millions. Mitigation combines data curation, alignment, and
+evaluation for bias, but no model is perfectly neutral, and ``neutral'' is itself
+contested.
+
+Beyond unintended bias, capable models can be \emph{misused}: to generate
+disinformation and non-consensual imagery at scale, to write malware or assist in
+attacks, to enable fraud. Frontier developers invest in usage policies, abuse
+detection, and---for the most serious risks---\emph{dangerous-capability
+evaluations} that test whether a model could meaningfully assist in, for example,
+the creation of biological or cyber weapons, so that appropriate safeguards can be
+applied before release.
+
+\subsection{Interpretability and the Alignment Problem}
+
+We do not fully understand how these models work internally. \emph{Mechanistic
+interpretability} is the research program of reverse-engineering the computations
+inside neural networks---identifying the ``circuits'' and ``features'' that
+implement specific behaviors, in the hope of eventually explaining, predicting,
+and controlling model behavior at the level of its internal mechanisms. There has
+been real progress (identifying interpretable features and simple circuits), but
+we are far from a complete account of a frontier model, and it remains an open,
+foundational research direction.
+
+Underlying much of AI safety research is the \emph{alignment problem}: the
+challenge of ensuring that increasingly capable AI systems reliably pursue the
+goals their designers and users actually intend, rather than proxies that
+diverge in unanticipated ways. RLHF and its successors (Section~\ref{sec:alignment})
+are partial, empirical solutions to a narrow version of this problem. As systems
+become more capable and autonomous, the concern is that misalignment---optimizing
+a subtly wrong objective, as in reward hacking but at greater scale and
+consequence---could become harder to detect and correct. How serious this concern
+is, and on what timeline, is genuinely debated among serious researchers; it is
+neither settled fact nor science fiction, and dismissing it entirely is as
+unjustified as treating it as certain doom.
+
+\subsection{The Governance Landscape}
+
+Governments and standards bodies have begun to respond. As of 2026 the landscape
+includes regional regulation (such as the European Union's AI Act, which takes a
+risk-tiered approach), national AI-safety institutes that evaluate frontier
+models, voluntary commitments by developers, and ongoing work on standards for
+testing, disclosure, and safety. This is an evolving and jurisdictionally
+fragmented picture, moving quickly and unevenly, and any specific description will
+date rapidly. The durable point is that AI development no longer happens in a
+purely unregulated space: practitioners should expect legal, regulatory, and
+ethical obligations to be a growing part of the job.
+
+\section{Open and Closed Models; the Current Ecosystem}
+\label{sec:ecosystem}
+
+A defining feature of the current landscape is the coexistence of \emph{closed}
+(proprietary) and \emph{open-weight} models. The distinction shapes how systems
+are built and by whom.
+
+\emph{Closed models} are accessed through an API: the provider trains and hosts
+the model, and users send requests without seeing or possessing the weights. This
+offers the highest-capability models with no infrastructure burden, managed
+scaling, and continuous improvement, at the cost of ongoing usage fees, data
+leaving your environment (subject to the provider's policies), and dependence on
+the provider.
+
+\emph{Open-weight models} have their parameters publicly released, so anyone can
+download, run, fine-tune, and inspect them. This offers control, privacy (models
+can run in your own environment), customizability via fine-tuning, and no
+per-request fee, at the cost of requiring infrastructure and expertise to deploy,
+and---as of 2026---often trailing the very best closed models on the hardest
+tasks, though the gap has narrowed considerably. (``Open weights'' usually means
+the parameters are released; it does not necessarily mean the training data or
+full training code is open, and licenses vary in what they permit.)
+
+\begin{remark}[Choosing, vendor-neutrally]
+There is no universally correct choice between open and closed, or among
+providers. The right decision depends on the task's capability requirements, cost
+structure, data-sensitivity and privacy constraints, latency needs, and the
+value of control versus convenience. Many production systems use \emph{both}---a
+strong closed model for the hardest queries, smaller open models for
+high-volume or privacy-sensitive work. Because the frontier moves so quickly,
+architect systems to make the model a swappable component rather than betting
+irreversibly on any single one.
+\end{remark}
+
+\section{Conclusion}
+\label{sec:frontier-conclusion}
+
+This chapter has traced the frontier of artificial intelligence as it stands in
+early 2026: large language models built on decoder-only transformers, made
+capable by scaling and vast curated data; adapted through fine-tuning and aligned
+through preference learning; grounded through retrieval; extended to act through
+tools and agents; generalized across images, audio, and video; and made
+efficient enough to deploy through a battery of systems techniques. We have also
+been candid about the limits---hallucination, brittleness, unreliable agents,
+contested evaluations, and unsolved safety and alignment problems.
+
+Two themes recur and are worth carrying forward. The first is the
+\emph{primacy of scale}: again and again, simple methods applied at large scale
+have outperformed cleverer methods at small scale, a lesson that has humbled the
+field and reshaped its priorities. The second is the \emph{gap between capability
+and reliability}: these systems can do remarkable things and fail in
+embarrassing ones, sometimes on the same task, and closing that gap---through
+grounding, verification, evaluation, and human oversight---is where most of the
+real engineering lies.
+
+The specific systems described here will be superseded, likely soon. But the
+principles---why scaling works, what alignment is trying to achieve, how retrieval
+grounds a model, what an agent is and why it is hard to make reliable, and why
+honest evaluation is so difficult---will remain the map by which the next
+generation of systems can be understood. Treat this chapter, as the preface
+advised, as a living document: the fundamentals of Parts~I through~VI are the
+bedrock, and the frontier is the fast-moving terrain built upon it. The
+practitioner who understands both is equipped not merely to use today's systems,
+but to make sense of whatever comes next.

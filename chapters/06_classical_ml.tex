@@ -1,0 +1,690 @@
+\chapter{Classical Machine Learning Algorithms}
+\label{ch:classical}
+
+Before the deep learning revolution, and still today for the vast majority of tabular, structured, and small-to-medium data problems, the workhorses of applied machine learning are a collection of algorithms we call \emph{classical}. They are classical not because they are outdated---many remain state of the art on tabular data---but because they rest on transparent mathematical foundations, admit clean derivations, and reward the practitioner who understands \emph{why} they work.
+
+This chapter is a tour of that landscape. We begin with linear models (regression and classification), unify them under generalized linear models, and then move through probabilistic classifiers, instance-based methods, trees and their ensembles, margin-based methods and kernels, and finally the unsupervised world of dimensionality reduction and clustering. For each method we follow the same rhythm: build intuition, derive the mathematics, state the assumptions, weigh the trade-offs, and say plainly when to reach for it.
+
+A recurring theme is that almost every method is an answer to a single design question: \emph{what functional form do we assume, and what objective do we minimize?} Once you see a method through that lens---hypothesis class plus loss plus regularizer plus optimizer---the zoo becomes a small family tree.
+
+\begin{keyidea}
+Nearly every supervised learner can be written as
+\[
+\hat{f} = \argmin_{f \in \mathcal{H}} \; \frac{1}{n}\sum_{i=1}^{n} \ell\bigl(y_i, f(\vect{x}_i)\bigr) \;+\; \lambda\, \Omega(f),
+\]
+where $\mathcal{H}$ is the hypothesis class, $\ell$ is a loss function, and $\Omega$ is a regularizer controlled by $\lambda$. Different classical algorithms are different choices of these three ingredients (plus a different optimizer).
+\end{keyidea}
+
+
+\section{Linear Regression}
+\label{sec:linreg}
+
+Linear regression is the oldest and most important model in statistics. It predicts a continuous target as a linear combination of features. Despite its simplicity, it is the conceptual seed from which ridge regression, lasso, logistic regression, and the entire GLM family grow.
+
+\subsection{The Model and Intuition}
+
+We observe $n$ examples $(\vect{x}_i, y_i)$ with $\vect{x}_i \in \R^{d}$ and $y_i \in \R$. Linear regression posits that the target is, up to noise, a linear function of the features:
+\[
+y_i = \vect{w}\T \vect{x}_i + b + \varepsilon_i,
+\]
+where $\vect{w} \in \R^{d}$ is a weight vector, $b$ is an intercept, and $\varepsilon_i$ is a zero-mean noise term. The intuition is geometric: we are fitting a hyperplane through a cloud of points so that the vertical (target-direction) distances from points to the plane are as small as possible.
+
+It is convenient to absorb the intercept into the weights by appending a constant $1$ to each feature vector. Writing $\vect{x}_i \leftarrow (1, x_{i1}, \dots, x_{id})\T$ and $\vect{w} \leftarrow (b, w_1, \dots, w_d)\T$, the model becomes $\hat{y}_i = \vect{w}\T \vect{x}_i$. Stacking the examples into a \emph{design matrix} $\vect{X} \in \R^{n \times (d+1)}$ whose $i$-th row is $\vect{x}_i\T$, and the targets into $\vect{y} \in \R^{n}$, predictions are $\hat{\vect{y}} = \vect{X}\vect{w}$.
+
+\subsection{Ordinary Least Squares and the Normal Equations}
+
+The classical objective is to minimize the \emph{residual sum of squares} (RSS):
+\[
+\mathcal{L}(\vect{w}) = \norm{\vect{y} - \vect{X}\vect{w}}^{2} = (\vect{y} - \vect{X}\vect{w})\T(\vect{y} - \vect{X}\vect{w}).
+\]
+Why squared error? Two reasons. First, it is differentiable and convex, so it has a unique global minimum with a closed-form solution. Second, as we show below, it is the maximum-likelihood estimate under Gaussian noise.
+
+To minimize, expand and differentiate:
+\begin{align}
+\mathcal{L}(\vect{w}) &= \vect{y}\T\vect{y} - 2\,\vect{w}\T\vect{X}\T\vect{y} + \vect{w}\T\vect{X}\T\vect{X}\vect{w},\\
+\frac{\partial \mathcal{L}}{\partial \vect{w}} &= -2\,\vect{X}\T\vect{y} + 2\,\vect{X}\T\vect{X}\vect{w}.
+\end{align}
+Setting the gradient to zero gives the celebrated \emph{normal equations}:
+\[
+\boxed{\;\vect{X}\T\vect{X}\,\vect{w} = \vect{X}\T\vect{y}\;}
+\qquad\Longrightarrow\qquad
+\hat{\vect{w}} = (\vect{X}\T\vect{X})^{-1}\vect{X}\T\vect{y},
+\]
+valid whenever $\vect{X}\T\vect{X}$ is invertible (equivalently, $\vect{X}$ has full column rank).
+
+\begin{theorem}[OLS is the unique global minimizer]
+Since $\nabla^2 \mathcal{L}(\vect{w}) = 2\,\vect{X}\T\vect{X} \succeq 0$ is positive semidefinite, $\mathcal{L}$ is convex. If $\vect{X}\T\vect{X}$ is positive definite (full column rank), the Hessian is strictly positive definite and $\hat{\vect{w}}$ is the unique global minimizer.
+\end{theorem}
+
+\subsection{The Geometric / Projection View}
+
+The normal equations have a beautiful geometric meaning. The predictions $\hat{\vect{y}} = \vect{X}\hat{\vect{w}}$ live in the \emph{column space} of $\vect{X}$---the set of all vectors reachable as linear combinations of the feature columns. OLS asks: which point in this subspace is closest to $\vect{y}$? The answer is the orthogonal projection of $\vect{y}$ onto $\col(\vect{X})$.
+
+The optimality condition $\vect{X}\T(\vect{y} - \vect{X}\hat{\vect{w}}) = \vect{0}$ says precisely that the \emph{residual} $\vect{r} = \vect{y} - \hat{\vect{y}}$ is orthogonal to every column of $\vect{X}$. The mapping
+\[
+\hat{\vect{y}} = \vect{X}(\vect{X}\T\vect{X})^{-1}\vect{X}\T \vect{y} = \vect{H}\vect{y}
+\]
+uses the \emph{hat matrix} $\vect{H}$, which is the projection operator onto $\col(\vect{X})$: it is symmetric, idempotent ($\vect{H}^2 = \vect{H}$), and its trace equals the number of parameters.
+
+\begin{keyidea}
+Least squares $=$ orthogonal projection. The fitted values are the shadow of $\vect{y}$ on the subspace spanned by the features, and the residual is the part of $\vect{y}$ that no linear combination of features can explain.
+\end{keyidea}
+
+\subsection{Probabilistic Justification}
+
+Assume Gaussian noise $\varepsilon_i \sim \mathcal{N}(0, \sigma^2)$, independent across examples. Then $y_i \mid \vect{x}_i \sim \mathcal{N}(\vect{w}\T\vect{x}_i, \sigma^2)$ and the log-likelihood is
+\[
+\log \Prob(\vect{y}\mid \vect{X}, \vect{w}) = -\frac{1}{2\sigma^2}\sum_{i=1}^{n}\bigl(y_i - \vect{w}\T\vect{x}_i\bigr)^2 - \frac{n}{2}\log(2\pi\sigma^2).
+\]
+Maximizing this over $\vect{w}$ is identical to minimizing the RSS. Thus \emph{OLS is the maximum-likelihood estimator under homoscedastic Gaussian noise}. This connection also tells us when least squares is the ``right'' loss: when errors are roughly Gaussian and of constant variance.
+
+\subsection{Ridge Regression (\texorpdfstring{$L_2$}{L2} Regularization)}
+
+When features are many or collinear, $\vect{X}\T\vect{X}$ is near-singular, its inverse is unstable, and OLS weights explode with high variance. Ridge regression stabilizes the estimate by penalizing large weights:
+\[
+\hat{\vect{w}}_{\text{ridge}} = \argmin_{\vect{w}}\; \norm{\vect{y} - \vect{X}\vect{w}}^2 + \lambda \norm{\vect{w}}^2, \qquad \lambda > 0.
+\]
+Differentiating and setting to zero gives a modified normal equation:
+\[
+(\vect{X}\T\vect{X} + \lambda \vect{I})\,\hat{\vect{w}}_{\text{ridge}} = \vect{X}\T\vect{y}
+\quad\Longrightarrow\quad
+\hat{\vect{w}}_{\text{ridge}} = (\vect{X}\T\vect{X} + \lambda \vect{I})^{-1}\vect{X}\T\vect{y}.
+\]
+Adding $\lambda \vect{I}$ makes the matrix strictly positive definite (hence invertible) for any $\lambda > 0$, curing the collinearity problem. Ridge trades a little bias for a large reduction in variance; it shrinks weights smoothly toward zero but never exactly to zero. In the Bayesian view, ridge is the MAP estimate under a Gaussian prior $\vect{w} \sim \mathcal{N}(\vect{0}, \tfrac{\sigma^2}{\lambda}\vect{I})$. The intercept is conventionally left unpenalized.
+
+\subsection{Lasso (\texorpdfstring{$L_1$}{L1} Regularization)}
+
+The lasso replaces the $L_2$ penalty with an $L_1$ penalty:
+\[
+\hat{\vect{w}}_{\text{lasso}} = \argmin_{\vect{w}}\; \norm{\vect{y} - \vect{X}\vect{w}}^2 + \lambda \norm{\vect{w}}_1, \qquad \norm{\vect{w}}_1 = \sum_j \abs{w_j}.
+\]
+The $L_1$ ball has corners on the axes; the least-squares contours are more likely to first touch the constraint region at a corner, which sets some coordinates to \emph{exactly} zero. Lasso therefore performs automatic feature selection, producing sparse models. The penalty is non-differentiable at zero, so there is no closed form; it is solved by coordinate descent or LARS. The soft-thresholding update for a single coordinate (with standardized, orthonormal features) is
+\[
+\hat{w}_j = \sign(z_j)\,\bigl(\abs{z_j} - \tfrac{\lambda}{2}\bigr)_{+},
+\]
+where $z_j$ is the OLS coordinate and $(\cdot)_+ = \max(\cdot, 0)$. The \emph{elastic net} combines both penalties, $\lambda_1\norm{\vect{w}}_1 + \lambda_2\norm{\vect{w}}^2$, keeping sparsity while handling groups of correlated features gracefully.
+
+\begin{remark}
+$L_2$ shrinks; $L_1$ selects. Ridge is preferable when you believe many small effects contribute; lasso when you believe the true model is sparse. Always standardize features before applying either penalty, since they penalize weight magnitude and are not scale-invariant.
+\end{remark}
+
+\subsection{Iterative Solution: Gradient Descent}
+
+The closed form requires inverting a $(d+1)\times(d+1)$ matrix, costing $O(d^3 + nd^2)$---prohibitive when $d$ is large. Iterative methods scale better. Batch gradient descent updates
+\[
+\vect{w}^{(t+1)} = \vect{w}^{(t)} - \eta\,\vect{X}\T(\vect{X}\vect{w}^{(t)} - \vect{y}),
+\]
+with learning rate $\eta$. \emph{Stochastic gradient descent} (SGD) uses a single example (or minibatch) per step, $\vect{w} \leftarrow \vect{w} - \eta(\vect{w}\T\vect{x}_i - y_i)\vect{x}_i$, trading noisier steps for far cheaper iterations---essential for large $n$. Because the objective is convex, gradient descent with a suitable step size converges to the global optimum.
+
+\subsection{Assumptions, Pros, and Cons}
+
+\begin{definition}[The classical OLS assumptions]
+For valid inference and BLUE (best linear unbiased estimator) guarantees via the Gauss--Markov theorem: (1) \emph{linearity} of the conditional mean; (2) \emph{no perfect multicollinearity}; (3) \emph{exogeneity} $\E[\varepsilon \mid \vect{X}] = 0$; (4) \emph{homoscedasticity} (constant error variance); (5) \emph{no autocorrelation} of errors; and, for exact small-sample inference, (6) \emph{normality} of errors.
+\end{definition}
+
+\textbf{Pros:} interpretable coefficients (each $w_j$ is the marginal effect of feature $j$ holding others fixed), closed-form solution, fast, well-understood statistical theory, strong baseline. \textbf{Cons:} assumes linearity, sensitive to outliers (squared loss), degrades under multicollinearity, cannot capture interactions or nonlinearity without manual feature engineering. \textbf{When to use:} whenever you want an interpretable baseline for a continuous target, when relationships are approximately linear, or as a component inside larger pipelines.
+
+
+\section{Logistic Regression}
+\label{sec:logreg}
+
+Despite its name, logistic regression is a \emph{classification} algorithm. It models the probability that a binary label is positive as a smooth, monotone function of a linear score.
+
+\subsection{From Linear Scores to Probabilities: The Sigmoid}
+
+We want $\Prob(y=1 \mid \vect{x}) \in [0,1]$, but a linear score $z = \vect{w}\T\vect{x}$ ranges over all of $\R$. The logistic (sigmoid) function squashes the score into a probability:
+\[
+\sigma(z) = \frac{1}{1 + e^{-z}}, \qquad \Prob(y=1\mid\vect{x}) = \sigma(\vect{w}\T\vect{x}).
+\]
+The sigmoid is monotone increasing, has $\sigma(0)=\tfrac12$, and satisfies the convenient derivative identity $\sigma'(z) = \sigma(z)(1-\sigma(z))$.
+
+\subsection{The Log-Odds Interpretation}
+
+Inverting the sigmoid reveals what is linear in this model. If $p = \sigma(z)$, then
+\[
+\log \frac{p}{1-p} = z = \vect{w}\T\vect{x}.
+\]
+The quantity $\log\tfrac{p}{1-p}$ is the \emph{log-odds} or \emph{logit}. Logistic regression asserts that the log-odds are linear in the features. Consequently each weight $w_j$ has a crisp interpretation: a one-unit increase in feature $j$ multiplies the odds of the positive class by $e^{w_j}$.
+
+\subsection{Cross-Entropy Loss and Its Gradient}
+
+Under the Bernoulli model $y \mid \vect{x} \sim \text{Bernoulli}(p)$ with $p = \sigma(\vect{w}\T\vect{x})$, the likelihood of the data is $\prod_i p_i^{y_i}(1-p_i)^{1-y_i}$. Taking the negative log gives the \emph{binary cross-entropy} (log-loss):
+\[
+\mathcal{L}(\vect{w}) = -\sum_{i=1}^{n}\Bigl[\, y_i \log p_i + (1-y_i)\log(1-p_i)\,\Bigr], \qquad p_i = \sigma(\vect{w}\T\vect{x}_i).
+\]
+This loss is convex in $\vect{w}$. There is no closed-form minimizer, but the gradient is remarkably clean. Using $\partial p_i / \partial \vect{w} = p_i(1-p_i)\vect{x}_i$:
+\begin{align}
+\frac{\partial \mathcal{L}}{\partial \vect{w}}
+&= -\sum_i \left[\frac{y_i}{p_i} - \frac{1-y_i}{1-p_i}\right] p_i(1-p_i)\vect{x}_i
+= -\sum_i \bigl[y_i(1-p_i) - (1-y_i)p_i\bigr]\vect{x}_i \notag\\
+&= \sum_{i=1}^{n} (p_i - y_i)\,\vect{x}_i = \vect{X}\T(\vect{p} - \vect{y}).
+\end{align}
+The gradient is the feature matrix times the prediction error---structurally identical to linear regression, with $\vect{p}$ in place of $\vect{X}\vect{w}$. We minimize by gradient descent or, faster, by \emph{Newton's method}, which here is \emph{iteratively reweighted least squares} (IRLS): each step solves a weighted least-squares problem with weights $p_i(1-p_i)$. As with linear models, we typically add an $L_2$ or $L_1$ penalty for regularization.
+
+\subsection{Multinomial / Softmax Regression}
+
+For $K > 2$ classes, we keep a weight vector $\vect{w}_k$ per class and use the \emph{softmax} to produce a probability distribution:
+\[
+\Prob(y=k\mid\vect{x}) = \frac{e^{\vect{w}_k\T\vect{x}}}{\sum_{j=1}^{K} e^{\vect{w}_j\T\vect{x}}}.
+\]
+The loss is the multiclass cross-entropy $\mathcal{L} = -\sum_i \log \Prob(y=y_i\mid\vect{x}_i)$, and the gradient with respect to $\vect{w}_k$ is again $\sum_i (\Prob(y=k\mid\vect{x}_i) - \mathbb{1}[y_i=k])\vect{x}_i$. The parameters are identifiable only up to an additive constant across classes (softmax is shift-invariant), so one class is often fixed as a reference.
+
+\subsection{Assumptions, Pros, and Cons}
+
+\textbf{Assumptions:} log-odds linear in features; observations independent; little multicollinearity for stable coefficients. \textbf{Pros:} outputs calibrated probabilities, interpretable coefficients (odds ratios), convex objective with a global optimum, cheap, strong baseline, extends naturally to regularization and multiclass. \textbf{Cons:} decision boundary is linear (needs feature engineering or kernels for nonlinear problems), can overfit with many features unless regularized, and separable data drive weights to infinity without a penalty. \textbf{When to use:} binary/multiclass problems where interpretability and probability estimates matter, and as the default linear classifier baseline.
+
+
+\section{Generalized Linear Models}
+\label{sec:glm}
+
+Linear and logistic regression are two instances of a single framework. A \emph{generalized linear model} (GLM) has three components:
+\begin{enumerate}
+\item A \emph{random component}: $y$ follows a distribution from the exponential family (Gaussian, Bernoulli, Poisson, Gamma, \dots).
+\item A \emph{linear predictor}: $\eta = \vect{w}\T\vect{x}$.
+\item A \emph{link function} $g$ connecting the mean to the linear predictor: $g(\E[y\mid\vect{x}]) = \eta$.
+\end{enumerate}
+
+\begin{example}[Common GLMs]
+Ordinary linear regression uses a Gaussian response and the identity link $g(\mu)=\mu$. Logistic regression uses a Bernoulli response and the logit link $g(\mu)=\log\tfrac{\mu}{1-\mu}$. Poisson regression, for count data, uses a Poisson response and the log link $g(\mu)=\log\mu$, so $\E[y\mid\vect{x}] = e^{\vect{w}\T\vect{x}}$.
+\end{example}
+
+Each exponential-family distribution has a \emph{canonical link} that makes the math especially clean (the logit is canonical for the Bernoulli). GLMs are fit by maximum likelihood, universally via IRLS. The unifying payoff: one estimation algorithm, one theory of deviance and inference, covers continuous, binary, count, and positive-valued responses.
+
+\begin{keyidea}
+Choose the response distribution to match your target's nature (real, binary, count, positive) and let the canonical link do the rest. GLMs let you keep the interpretability of linear models while respecting the support and variance structure of the data.
+\end{keyidea}
+
+
+\section{Naive Bayes}
+\label{sec:naivebayes}
+
+Naive Bayes is a family of probabilistic classifiers built directly on Bayes' theorem plus one bold simplifying assumption. Despite that assumption often being false, the classifiers are fast, need little data, and work surprisingly well---especially for text.
+
+\subsection{Bayes' Theorem and the Naive Assumption}
+
+We want the posterior class probability $\Prob(y=c\mid\vect{x})$. By Bayes' rule,
+\[
+\Prob(y=c\mid\vect{x}) = \frac{\Prob(\vect{x}\mid y=c)\,\Prob(y=c)}{\Prob(\vect{x})} \propto \Prob(y=c)\prod \text{(likelihood)}.
+\]
+The hard part is the joint likelihood $\Prob(\vect{x}\mid y=c)$ over all $d$ features. The \emph{naive} assumption is that features are \emph{conditionally independent given the class}:
+\[
+\Prob(x_1,\dots,x_d \mid y=c) = \prod_{j=1}^{d}\Prob(x_j\mid y=c).
+\]
+This turns an intractable joint density into a product of one-dimensional densities. The classifier picks
+\[
+\hat{y} = \argmax_{c}\; \Prob(y=c)\prod_{j=1}^{d}\Prob(x_j\mid y=c).
+\]
+We compute in log-space, $\log\Prob(y=c) + \sum_j \log\Prob(x_j\mid y=c)$, to avoid numerical underflow.
+
+\subsection{Three Variants}
+
+\textbf{Gaussian NB} models each continuous feature per class as normal: $\Prob(x_j\mid y=c) = \mathcal{N}(x_j; \mu_{jc}, \sigma_{jc}^2)$, with means and variances estimated from class-conditional samples.
+
+\textbf{Multinomial NB} suits count features (e.g., word counts in documents). The class-conditional likelihood of a document is a multinomial over the vocabulary; the parameter $\theta_{jc}$ is the probability of word $j$ in class $c$, estimated by relative frequency with \emph{Laplace smoothing}:
+\[
+\hat{\theta}_{jc} = \frac{N_{jc} + \alpha}{N_{c} + \alpha\,V},
+\]
+where $N_{jc}$ is the count of word $j$ in class $c$, $N_c$ the total count in class $c$, $V$ the vocabulary size, and $\alpha$ (often $1$) prevents zero probabilities for unseen words.
+
+\textbf{Bernoulli NB} models binary presence/absence of each feature and explicitly accounts for \emph{non}-occurrence: $\Prob(x_j\mid y=c) = \theta_{jc}^{x_j}(1-\theta_{jc})^{1-x_j}$.
+
+\subsection{Pros, Cons, and When to Use}
+
+\textbf{Pros:} extremely fast to train (a single pass counting statistics) and predict, needs little data, handles high-dimensional inputs (text) gracefully, naturally multiclass, online-updatable. \textbf{Cons:} the independence assumption is usually violated, so its \emph{probability estimates} are poorly calibrated (often near 0 or 1); correlated features get their evidence double-counted; it cannot learn feature interactions. \textbf{When to use:} text classification and spam filtering, as a fast baseline, and in low-data or streaming regimes. Notably, its \emph{ranking/decision} accuracy can remain good even when its probabilities are bad, because the argmax can be correct despite miscalibration.
+
+
+\section{k-Nearest Neighbors}
+\label{sec:knn}
+
+k-Nearest Neighbors (kNN) is the simplest possible learner: to classify a point, look at the $k$ closest training points and let them vote. There is no training phase beyond storing the data---kNN is the canonical \emph{lazy}, \emph{non-parametric}, \emph{instance-based} method.
+
+\subsection{The Algorithm}
+
+Given a query $\vect{x}$, compute its distance to every training point, take the $k$ nearest neighbors, and predict by majority vote (classification) or average (regression):
+\[
+\hat{y}(\vect{x}) = \text{mode}\{y_i : i \in \mathcal{N}_k(\vect{x})\}
+\quad\text{or}\quad
+\hat{y}(\vect{x}) = \frac{1}{k}\sum_{i\in\mathcal{N}_k(\vect{x})} y_i.
+\]
+A refinement is \emph{distance weighting}, giving closer neighbors more say via weights $\propto 1/\text{dist}$.
+
+\subsection{Distance Metrics}
+
+The notion of ``nearest'' depends entirely on the metric. Common choices are the Minkowski family
+\[
+d_p(\vect{x},\vect{z}) = \Bigl(\sum_{j=1}^{d}\abs{x_j - z_j}^p\Bigr)^{1/p},
+\]
+which yields Euclidean distance ($p=2$) and Manhattan distance ($p=1$). Cosine distance $1 - \tfrac{\vect{x}\T\vect{z}}{\norm{\vect{x}}\norm{\vect{z}}}$ measures angle and is standard for text/embeddings. \textbf{Feature scaling is essential}: because distances mix all features, a feature on a large scale dominates. Always standardize (or use the Mahalanobis distance, which whitens by the covariance $\Sigma^{-1}$).
+
+\subsection{The Curse of Dimensionality}
+
+kNN degrades badly in high dimensions. As $d$ grows, points become nearly equidistant: the ratio of the nearest to the farthest distance approaches $1$, so ``nearest'' loses meaning. Intuitively, in high-dimensional space almost all the volume of a hypercube sits near its surface, and data become sparse---to keep a fixed fraction of neighbors within a fixed radius, the required sample size grows exponentially in $d$. This is why kNN needs either low dimensionality or a good distance metric on a reduced representation.
+
+\subsection{Choosing k, Pros, and Cons}
+
+Small $k$ gives a flexible, low-bias but high-variance (noisy) boundary; large $k$ smooths the boundary, raising bias and lowering variance. Choose $k$ by cross-validation, often near $\sqrt{n}$, and use an odd $k$ for binary problems to avoid ties.
+
+\textbf{Pros:} no training, no parametric assumptions, naturally handles multiclass and complex nonlinear boundaries, easy to understand. \textbf{Cons:} prediction is expensive ($O(nd)$ per query; mitigated by KD-trees, ball trees, or approximate nearest-neighbor indexes), stores all data, suffers the curse of dimensionality, sensitive to feature scaling and irrelevant features, and struggles with class imbalance. \textbf{When to use:} low-dimensional problems with abundant data and irregular decision boundaries, recommendation via similarity, and as a nonparametric baseline.
+
+
+\section{Decision Trees}
+\label{sec:trees}
+
+A decision tree makes predictions by asking a sequence of yes/no questions about the features, following a path from root to leaf. Trees are intuitive, handle mixed data types, require little preprocessing, and are the building block of the most powerful tabular models (random forests, gradient boosting).
+
+\subsection{Intuition and Structure}
+
+Each internal node tests a single feature against a threshold (e.g., ``age $< 30$?''), splitting the data into two children. Recursively, the tree carves the feature space into axis-aligned rectangular regions, assigning a constant prediction to each leaf. The art is choosing \emph{which feature and threshold} to split on at each node.
+
+\subsection{Impurity Measures: Gini vs.\ Entropy}
+
+Good splits produce children that are as \emph{pure} as possible---dominated by a single class. We quantify impurity of a node with class proportions $p_c$:
+\[
+\text{Gini}(t) = 1 - \sum_{c} p_c^2, \qquad
+\text{Entropy}(t) = -\sum_{c} p_c \log_2 p_c.
+\]
+Both are zero for a pure node and maximal for a uniform mix. \emph{Information gain} is the impurity reduction from a split into children $t_L, t_R$ with sample fractions $\tfrac{n_L}{n}, \tfrac{n_R}{n}$:
+\[
+\text{IG} = I(t) - \Bigl(\tfrac{n_L}{n}I(t_L) + \tfrac{n_R}{n}I(t_R)\Bigr).
+\]
+The algorithm greedily selects the split maximizing IG. Gini and entropy usually give very similar trees; Gini is slightly cheaper (no logarithm) and is CART's default.
+
+\subsection{ID3, C4.5, and CART}
+
+\textbf{ID3} (Quinlan) uses entropy/information gain and handles only categorical features with multiway splits. \textbf{C4.5} extends ID3 with continuous features, missing-value handling, and \emph{gain ratio} (normalizing IG by the split's own entropy to counter its bias toward high-cardinality features). \textbf{CART} (Breiman) uses binary splits, Gini for classification and squared-error reduction for regression, and supports pruning; it is the version behind scikit-learn.
+
+\subsection{Regression Trees}
+
+For a continuous target, a leaf predicts the mean of its training targets, and splits minimize the within-node sum of squares. The split criterion at a node is
+\[
+\min_{j,\,s}\Bigl[\sum_{i: x_{ij}\le s}(y_i - \bar{y}_L)^2 + \sum_{i: x_{ij} > s}(y_i - \bar{y}_R)^2\Bigr],
+\]
+choosing feature $j$ and threshold $s$ to minimize total variance. The result is a piecewise-constant surface.
+
+\subsection{Overfitting and Pruning}
+
+A fully grown tree can memorize the training data---it will keep splitting until every leaf is pure, giving zero training error but poor generalization. Two remedies: \emph{pre-pruning} (stop early via a maximum depth, minimum samples per leaf, or minimum impurity decrease) and \emph{post-pruning} (grow full, then cut back). CART's \emph{cost-complexity pruning} minimizes
+\[
+R_\alpha(T) = R(T) + \alpha\,\abs{\text{leaves}(T)},
+\]
+trading training error $R(T)$ against tree size, with $\alpha$ chosen by cross-validation.
+
+\subsection{Pros, Cons, and When to Use}
+
+\textbf{Pros:} highly interpretable (a flowchart), no feature scaling needed, handles numeric and categorical features and nonlinear relationships and interactions automatically, fast prediction, robust to monotone transformations and outliers in features. \textbf{Cons:} high variance---small data changes can produce a very different tree; greedy splitting is not globally optimal; axis-aligned boundaries approximate diagonal ones poorly; prone to overfitting without pruning; biased toward high-cardinality features. \textbf{When to use:} when interpretability is paramount, or---far more commonly---as the base learner inside ensembles, which cancel the variance while keeping the strengths.
+
+
+\section{Ensemble Methods}
+\label{sec:ensembles}
+
+A single model is often mediocre; a committee of diverse models is frequently excellent. Ensemble methods combine many base learners to reduce error. There are two grand strategies: \emph{bagging} reduces variance by averaging independent models, and \emph{boosting} reduces bias by sequentially correcting errors.
+
+\subsection{Bagging and Random Forests}
+
+\textbf{Bagging} (bootstrap aggregating) trains $B$ copies of a high-variance learner (typically deep trees) on \emph{bootstrap samples}---datasets of size $n$ drawn with replacement---then averages their predictions (or votes). If the base models were independent with variance $\sigma^2$, the average has variance $\sigma^2/B$; in practice they are correlated with correlation $\rho$, giving variance $\rho\sigma^2 + \tfrac{1-\rho}{B}\sigma^2$. The lesson: to benefit, we must \emph{decorrelate} the models.
+
+\textbf{Random forests} decorrelate trees with a second trick. At each split, instead of considering all $d$ features, the tree considers only a random subset of $m$ features (typically $m=\sqrt{d}$ for classification, $d/3$ for regression). This \emph{feature subsampling} prevents a few strong features from dominating every tree, lowering $\rho$ and thus the ensemble variance.
+
+\begin{keyidea}
+Random forests inject randomness twice---bootstrap sampling of rows and random subsetting of features at each split---so that individual trees are diverse. Averaging diverse, roughly unbiased trees cancels their variance without inflating bias.
+\end{keyidea}
+
+\textbf{Out-of-bag (OOB) estimation} is a free validation set. A bootstrap sample omits about $37\%$ of examples ($\lim (1-1/n)^n = e^{-1}\approx 0.368$). Each example can be predicted using only the trees that did \emph{not} see it, yielding an unbiased OOB error estimate without a separate holdout. Forests also provide \emph{feature importances} (via total impurity decrease or permutation).
+
+\subsection{Boosting}
+
+Boosting builds the ensemble \emph{sequentially}: each new learner focuses on the examples the current ensemble gets wrong. Base learners are weak (shallow trees, ``stumps''), and the ensemble is a weighted sum. Boosting reduces \emph{bias}, turning weak learners into a strong one.
+
+\subsubsection{AdaBoost}
+
+AdaBoost maintains a weight $w_i$ on each training example, initialized uniformly. At round $m$ it (1) fits a weak classifier $h_m$ to the weighted data, (2) computes its weighted error $\epsilon_m = \sum_i w_i \mathbb{1}[h_m(\vect{x}_i)\ne y_i]$, (3) assigns it a vote
+\[
+\alpha_m = \tfrac12 \log\frac{1-\epsilon_m}{\epsilon_m},
+\]
+and (4) reweights examples, up-weighting the misclassified:
+\[
+w_i \leftarrow w_i \exp\bigl(-\alpha_m\, y_i\, h_m(\vect{x}_i)\bigr), \quad y_i, h_m \in \{-1,+1\},
+\]
+then renormalizes. The final classifier is $H(\vect{x}) = \sign\bigl(\sum_m \alpha_m h_m(\vect{x})\bigr)$.
+
+\begin{theorem}[AdaBoost minimizes exponential loss]
+AdaBoost is exactly forward stagewise additive modeling with the exponential loss $\ell(y,f) = e^{-yf}$. At round $m$, minimizing $\sum_i e^{-y_i(f_{m-1}(\vect{x}_i) + \alpha h(\vect{x}_i))}$ over $(\alpha, h)$ yields precisely the weak-learner fit, the vote $\alpha_m$, and the multiplicative weight update above. This is why examples are reweighted by $e^{-\alpha_m y_i h_m}$: it is the gradient of the exponential loss.
+\end{theorem}
+
+\subsubsection{Gradient Boosting}
+
+Gradient boosting generalizes this idea to \emph{any} differentiable loss via \emph{functional gradient descent}. We build $f = \sum_m \nu\,h_m$ additively. At round $m$, the current model is $f_{m-1}$; we compute the negative gradient of the loss with respect to the current predictions---the \emph{pseudo-residuals}:
+\[
+r_{im} = -\left.\frac{\partial \ell(y_i, f(\vect{x}_i))}{\partial f(\vect{x}_i)}\right|_{f = f_{m-1}}.
+\]
+For squared loss these are just the ordinary residuals $y_i - f_{m-1}(\vect{x}_i)$. We fit a regression tree $h_m$ to the pseudo-residuals, find a step size (leaf values) by line search, and update
+\[
+f_m(\vect{x}) = f_{m-1}(\vect{x}) + \nu\, h_m(\vect{x}),
+\]
+where $\nu \in (0,1]$ is the \emph{learning rate} (shrinkage). Each tree is a step of gradient descent in function space, aimed at the residual errors of the ensemble so far. Regularization comes from shrinkage, shallow trees, subsampling rows/columns (stochastic gradient boosting), and limiting the number of trees.
+
+\subsubsection{Modern Libraries: XGBoost, LightGBM, CatBoost}
+
+Three highly optimized gradient-boosting libraries dominate tabular competitions.
+
+\textbf{XGBoost} adds a second-order Taylor expansion of the loss (using both gradient $g_i$ and Hessian $h_i$) so leaf values and split gains have closed forms, plus an explicit regularization term $\gamma\,\abs{\text{leaves}} + \tfrac12\lambda\norm{\text{leaf weights}}^2$. It handles sparsity/missing values with a default-direction rule and uses cache-aware, parallelized histogram-based split finding.
+
+\textbf{LightGBM} is optimized for speed on large data. Its innovations: \emph{leaf-wise} growth (split the leaf with the largest loss reduction, rather than level-wise), histogram binning of features, \emph{GOSS} (gradient-based one-side sampling---keep large-gradient examples, subsample small-gradient ones), and \emph{EFB} (exclusive feature bundling to compress sparse features). These make it typically the fastest, though leaf-wise growth can overfit small data.
+
+\textbf{CatBoost} specializes in categorical features via \emph{ordered target statistics} (encoding categories using target means computed on a permutation that excludes the current row, avoiding target leakage) and \emph{ordered boosting} (which reduces the prediction-shift bias of standard boosting). It uses symmetric (oblivious) trees for fast, regularized prediction, and needs little tuning.
+
+\begin{table}[t]
+\centering
+\caption{Gradient-boosting libraries at a glance.}
+\begin{tabular}{@{}llll@{}}
+\toprule
+ & XGBoost & LightGBM & CatBoost \\
+\midrule
+Tree growth      & level-wise      & leaf-wise         & symmetric/oblivious \\
+Key speedup      & histogram, 2nd-order & GOSS + EFB     & oblivious trees \\
+Categoricals     & manual encoding & native (limited)  & native, ordered TS \\
+Best niche       & general robust  & large datasets    & many categoricals \\
+Overfit risk     & moderate        & higher on small $n$ & low (ordered) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Stacking}
+
+\emph{Stacked generalization} combines heterogeneous models by learning \emph{how} to combine them. Level-0 base models (e.g., a random forest, an SVM, a logistic regression) produce predictions, and a level-1 \emph{meta-learner} (often a simple linear/logistic model) is trained on those predictions to output the final answer. To avoid leakage, base-model predictions for training the meta-learner are generated out-of-fold (cross-validated). Stacking often squeezes out extra accuracy by exploiting the complementary errors of diverse models.
+
+\subsection{When to Use Which}
+
+\textbf{Random forests:} robust, low-tuning, parallelizable, great default for tabular data, good when you want reliability over squeezing the last point of accuracy. \textbf{Gradient boosting:} usually the top accuracy on tabular data, but more tuning-sensitive and sequential. \textbf{Stacking:} when you already have several good, diverse models and want a final boost. Bagging fights variance; boosting fights bias---match the tool to your error diagnosis.
+
+
+\section{Support Vector Machines}
+\label{sec:svm}
+
+Support vector machines (SVMs) find the decision boundary that separates classes with the \emph{widest possible margin}. This maximum-margin principle gives strong generalization and, through kernels, powerful nonlinear boundaries.
+
+\subsection{The Maximum-Margin Principle}
+
+For linearly separable data with labels $y_i \in \{-1,+1\}$, a linear classifier is $\sign(\vect{w}\T\vect{x} + b)$. Many hyperplanes separate the classes; the SVM chooses the one \emph{farthest} from the nearest points of either class. The distance from a point to the hyperplane is $\tfrac{\abs{\vect{w}\T\vect{x}+b}}{\norm{\vect{w}}}$. Fixing the scale so that the closest points satisfy $\abs{\vect{w}\T\vect{x}+b}=1$, the margin width is $\tfrac{2}{\norm{\vect{w}}}$. Maximizing the margin means minimizing $\norm{\vect{w}}$.
+
+\subsection{Hard-Margin SVM}
+
+The hard-margin problem is the convex quadratic program
+\[
+\min_{\vect{w},b}\; \tfrac12 \norm{\vect{w}}^2 \quad\text{subject to}\quad y_i(\vect{w}\T\vect{x}_i + b) \ge 1 \;\;\forall i.
+\]
+Each constraint says example $i$ is on the correct side of its margin. This is feasible only if the data are linearly separable.
+
+\subsection{Soft-Margin SVM and Hinge Loss}
+
+Real data are rarely separable, and demanding perfect separation overfits. The soft margin introduces slack variables $\xi_i \ge 0$ allowing violations, penalized by $C$:
+\[
+\min_{\vect{w},b,\vect{\xi}}\; \tfrac12 \norm{\vect{w}}^2 + C\sum_{i=1}^{n}\xi_i \quad\text{s.t.}\quad y_i(\vect{w}\T\vect{x}_i+b)\ge 1-\xi_i,\;\; \xi_i \ge 0.
+\]
+$C$ trades margin width against violations: large $C$ tolerates few violations (low bias, high variance), small $C$ prefers a wide margin (more regularized). Eliminating the slacks, this is exactly regularized \emph{hinge-loss} minimization:
+\[
+\min_{\vect{w},b}\; \tfrac12\norm{\vect{w}}^2 + C\sum_i \max\bigl(0,\; 1 - y_i(\vect{w}\T\vect{x}_i+b)\bigr).
+\]
+The hinge loss is zero once a point is correctly classified beyond the margin, and grows linearly inside/on the wrong side---this is what makes the solution depend on only a few points.
+
+\subsection{The Dual Formulation and KKT}
+
+Introducing Lagrange multipliers $\alpha_i \ge 0$ for the margin constraints and applying the KKT conditions gives the \emph{dual} problem:
+\[
+\max_{\vect{\alpha}}\; \sum_{i=1}^{n}\alpha_i - \tfrac12\sum_{i,j}\alpha_i\alpha_j\, y_i y_j\, \vect{x}_i\T\vect{x}_j
+\quad\text{s.t.}\quad 0 \le \alpha_i \le C,\;\; \sum_i \alpha_i y_i = 0.
+\]
+From stationarity, the solution is $\vect{w} = \sum_i \alpha_i y_i \vect{x}_i$. The KKT \emph{complementary slackness} conditions dictate the structure: $\alpha_i = 0$ for points comfortably beyond the margin (they do not affect $\vect{w}$), $0 < \alpha_i < C$ for points exactly on the margin, and $\alpha_i = C$ for margin violators.
+
+\begin{definition}[Support vectors]
+The \emph{support vectors} are the training points with $\alpha_i > 0$---the points on or inside the margin. The decision boundary depends only on these; removing any other point leaves the solution unchanged. This sparsity is a hallmark of SVMs.
+\end{definition}
+
+Crucially, the dual involves data only through inner products $\vect{x}_i\T\vect{x}_j$. This sets up the kernel trick of the next section.
+
+\subsection{Pros, Cons, and When to Use}
+
+\textbf{Pros:} strong generalization from margin maximization, effective in high dimensions (even $d > n$), solution is sparse in support vectors, kernels give nonlinear power, convex problem (global optimum). \textbf{Cons:} training scales roughly $O(n^2)$--$O(n^3)$, so it is poor for very large $n$; sensitive to $C$ and kernel choice; probability estimates require extra calibration (Platt scaling); performance depends on feature scaling. \textbf{When to use:} medium-sized datasets, high-dimensional problems (text with linear SVM), and cases where a clear margin exists.
+
+
+\section{Kernel Methods}
+\label{sec:kernels}
+
+Kernel methods let linear algorithms learn nonlinear functions without ever explicitly computing high-dimensional feature maps. They are the mathematical engine behind kernel SVMs, kernel ridge regression, and Gaussian processes.
+
+\subsection{The Kernel Trick}
+
+Suppose we map inputs to a richer space via $\phi:\R^d \to \mathcal{F}$ and run a linear method there. If the algorithm only ever needs \emph{inner products} $\phi(\vect{x})\T\phi(\vect{z})$ (as the SVM dual does), we can replace them with a \emph{kernel function}
+\[
+k(\vect{x},\vect{z}) = \phi(\vect{x})\T\phi(\vect{z})
+\]
+and never form $\phi$ explicitly. When $\phi$ is high- or infinite-dimensional but $k$ is cheap to evaluate, we get nonlinear power at linear cost. This substitution is the \emph{kernel trick}. The kernelized SVM decision function is
+\[
+f(\vect{x}) = \sign\Bigl(\sum_{i} \alpha_i y_i\, k(\vect{x}_i, \vect{x}) + b\Bigr).
+\]
+
+\subsection{Common Kernels}
+
+\begin{itemize}
+\item \textbf{Linear:} $k(\vect{x},\vect{z}) = \vect{x}\T\vect{z}$ (no transformation; the plain SVM).
+\item \textbf{Polynomial:} $k(\vect{x},\vect{z}) = (\gamma\,\vect{x}\T\vect{z} + c)^{p}$, which implicitly includes all feature products up to degree $p$.
+\item \textbf{RBF (Gaussian):} $k(\vect{x},\vect{z}) = \exp\bigl(-\gamma\norm{\vect{x}-\vect{z}}^2\bigr)$, corresponding to an infinite-dimensional feature map. $\gamma$ sets the ``reach'' of each point: large $\gamma$ gives very local, wiggly boundaries (risk of overfitting), small $\gamma$ gives smooth ones.
+\end{itemize}
+
+\subsection{Mercer's Condition}
+
+Which functions are valid kernels? A symmetric function $k$ is a valid (Mercer) kernel if and only if it is \emph{positive semidefinite}: for any finite set of points, the \emph{Gram matrix} $K_{ij}=k(\vect{x}_i,\vect{x}_j)$ is positive semidefinite.
+
+\begin{theorem}[Mercer]
+If $k$ is symmetric and positive semidefinite, there exists a feature map $\phi$ into a Hilbert space with $k(\vect{x},\vect{z}) = \langle \phi(\vect{x}), \phi(\vect{z})\rangle$. Hence PSD kernels correspond exactly to inner products in some feature space, guaranteeing the associated optimization is convex.
+\end{theorem}
+
+Valid kernels are closed under addition, positive scaling, and multiplication, which lets us construct new kernels from known ones.
+
+\subsection{The Representer Theorem}
+
+Why can the solution always be written as a weighted sum over training points? The representer theorem answers this.
+
+\begin{theorem}[Representer theorem]
+For any loss depending on $f$ only through its values at the training points, and any regularizer that is a non-decreasing function of $\norm{f}_{\mathcal{H}}$ in the reproducing-kernel Hilbert space, the minimizer admits the finite expansion
+\[
+f(\vect{x}) = \sum_{i=1}^{n}\alpha_i\, k(\vect{x}_i,\vect{x}).
+\]
+\end{theorem}
+
+This is profound: although $\mathcal{H}$ may be infinite-dimensional, the optimal solution lives in the $n$-dimensional span of the training kernels. It reduces an infinite-dimensional problem to solving for $n$ coefficients and justifies the kernelization of ridge regression, SVMs, PCA, and more.
+
+\textbf{When to use kernels:} nonlinear problems of small-to-medium size where the kernel captures the right similarity. The cost is the $n\times n$ Gram matrix ($O(n^2)$ memory), so for large $n$ prefer random-feature approximations or move to other model classes.
+
+
+\section{Principal Component Analysis}
+\label{sec:pca}
+
+Principal component analysis (PCA) is the fundamental linear dimensionality-reduction technique. It finds a small set of orthogonal directions---principal components---that capture most of the variance in the data, giving a compact, decorrelated representation.
+
+\subsection{Two Equivalent Views}
+
+\textbf{Variance maximization.} PCA seeks directions along which the projected data vary most. Assume the data are \emph{centered} ($\sum_i \vect{x}_i = \vect{0}$). The variance of the projection onto a unit vector $\vect{u}$ is $\vect{u}\T\vect{\Sigma}\vect{u}$, where $\vect{\Sigma} = \tfrac1n\vect{X}\T\vect{X}$ is the sample covariance. The first component solves
+\[
+\vect{u}_1 = \argmax_{\norm{\vect{u}}=1}\; \vect{u}\T\vect{\Sigma}\vect{u}.
+\]
+
+\textbf{Reconstruction error minimization.} Equivalently, PCA finds the $k$-dimensional subspace onto which projecting the data loses the least squared reconstruction error. These two views yield the \emph{same} subspace---maximizing retained variance is the same as minimizing discarded variance.
+
+\subsection{Eigendecomposition of the Covariance}
+
+Maximizing $\vect{u}\T\vect{\Sigma}\vect{u}$ subject to $\norm{\vect{u}}=1$ is a Lagrangian problem:
+\[
+\mathcal{L} = \vect{u}\T\vect{\Sigma}\vect{u} - \lambda(\vect{u}\T\vect{u}-1), \qquad
+\frac{\partial \mathcal{L}}{\partial \vect{u}} = 2\vect{\Sigma}\vect{u} - 2\lambda\vect{u} = 0
+\;\Rightarrow\; \vect{\Sigma}\vect{u} = \lambda\vect{u}.
+\]
+So the principal directions are the \emph{eigenvectors} of the covariance matrix, and the variance captured by each is its \emph{eigenvalue} $\lambda$. Ranking eigenvectors by decreasing eigenvalue, the top $k$ form the principal subspace. Because $\vect{\Sigma}$ is symmetric PSD, its eigenvectors are orthogonal---the components are uncorrelated.
+
+\subsection{Relation to the SVD}
+
+In practice we compute PCA via the \emph{singular value decomposition} of the centered data matrix, $\vect{X} = \vect{U}\vect{S}\vect{V}\T$, avoiding explicit formation of $\vect{\Sigma}$ (which is numerically preferable). The right singular vectors $\vect{V}$ are the principal directions, and the singular values relate to eigenvalues by $\lambda_j = s_j^2/n$. The projected coordinates (\emph{scores}) are $\vect{X}\vect{V} = \vect{U}\vect{S}$.
+
+\subsection{Explained Variance and Choosing k}
+
+The \emph{explained variance ratio} of component $j$ is $\lambda_j / \sum_\ell \lambda_\ell$. We typically pick $k$ to retain, say, $90$--$95\%$ of total variance, or look for an ``elbow'' in the scree plot of eigenvalues. This gives a principled, data-driven dimensionality.
+
+\subsection{Whitening}
+
+\emph{Whitening} rescales each principal component to unit variance: $\vect{z} = \vect{S}^{-1}\vect{U}\T \cdots$, or per-coordinate divide the scores by $\sqrt{\lambda_j}$. The result has identity covariance---fully decorrelated and equal-variance features---which can help downstream algorithms that assume isotropic inputs, at the cost of amplifying low-variance (often noisy) directions.
+
+\begin{remark}
+\textbf{Always standardize} before PCA when features are on different scales, since PCA chases variance and would otherwise be dominated by high-variance units. PCA is unsupervised: the directions of maximum variance need not be the directions most useful for a downstream label (that is what LDA addresses). \textbf{When to use:} decorrelation, visualization (to 2--3D), noise reduction, and speeding up/compressing inputs to other models.
+\end{remark}
+
+
+\section{Linear Discriminant Analysis}
+\label{sec:lda}
+
+Linear discriminant analysis (LDA) is a \emph{supervised} counterpart to PCA. Where PCA finds directions of maximum variance ignoring labels, LDA finds directions that best \emph{separate} the classes.
+
+\subsection{The Fisher Criterion}
+
+For a two-class problem, project data onto a direction $\vect{w}$ and seek the projection where class means are far apart relative to within-class spread. Define the between-class and within-class scatter matrices
+\[
+\vect{S}_B = (\vect{\mu}_1 - \vect{\mu}_2)(\vect{\mu}_1-\vect{\mu}_2)\T,
+\qquad
+\vect{S}_W = \sum_{c}\sum_{i\in c}(\vect{x}_i - \vect{\mu}_c)(\vect{x}_i-\vect{\mu}_c)\T.
+\]
+The \emph{Fisher criterion} maximizes the ratio of between- to within-class scatter along $\vect{w}$:
+\[
+J(\vect{w}) = \frac{\vect{w}\T\vect{S}_B\vect{w}}{\vect{w}\T\vect{S}_W\vect{w}}.
+\]
+Setting the gradient to zero yields a generalized eigenproblem $\vect{S}_B\vect{w} = \lambda \vect{S}_W\vect{w}$; for two classes the optimal direction is simply
+\[
+\vect{w}^\star \propto \vect{S}_W^{-1}(\vect{\mu}_1 - \vect{\mu}_2).
+\]
+With $K$ classes, LDA yields at most $K-1$ discriminant directions.
+
+\subsection{As Classifier vs.\ Dimensionality Reduction}
+
+LDA plays two roles. As a \emph{classifier}, it is the Bayes-optimal rule when each class is Gaussian with a \emph{shared} covariance matrix; it produces linear decision boundaries and outputs posterior probabilities. (Relaxing to per-class covariances gives \emph{quadratic} discriminant analysis, QDA, with curved boundaries.) As \emph{dimensionality reduction}, LDA projects onto the $\le K-1$ discriminant directions---a supervised alternative to PCA that keeps the directions most useful for separating classes.
+
+\textbf{Pros:} closed-form, fast, provides both a classifier and a supervised projection, works well when Gaussian/shared-covariance assumptions roughly hold, good with small data. \textbf{Cons:} assumes normality and equal covariances, only linear boundaries, limited to $K-1$ dimensions, and $\vect{S}_W$ can be singular in high dimensions (needs regularization/shrinkage). \textbf{When to use:} as a strong, fast classifier baseline when classes are roughly Gaussian, and for supervised dimensionality reduction before visualization or another model.
+
+
+\section{Clustering}
+\label{sec:clustering}
+
+Clustering is the flagship unsupervised task: partition data into groups so that points in a group are similar and points in different groups are dissimilar---without any labels. Different algorithms encode different notions of ``cluster.''
+
+\subsection{k-Means and Lloyd's Algorithm}
+
+k-means partitions $n$ points into $k$ clusters, each represented by a centroid, to minimize the within-cluster sum of squares:
+\[
+\mathcal{J} = \sum_{j=1}^{k}\sum_{i\in C_j}\norm{\vect{x}_i - \vect{\mu}_j}^2.
+\]
+\emph{Lloyd's algorithm} minimizes $\mathcal{J}$ by alternating two steps until assignments stop changing:
+\begin{enumerate}
+\item \textbf{Assignment:} assign each point to its nearest centroid, $C_j = \{i : \argmin_\ell \norm{\vect{x}_i-\vect{\mu}_\ell}^2 = j\}$.
+\item \textbf{Update:} recompute each centroid as the mean of its assigned points, $\vect{\mu}_j = \tfrac{1}{\abs{C_j}}\sum_{i\in C_j}\vect{x}_i$.
+\end{enumerate}
+Each step never increases $\mathcal{J}$, so the algorithm converges---but only to a \emph{local} optimum that depends on initialization.
+
+\textbf{k-means++} improves initialization by spreading initial centroids out: pick the first center at random, then pick each subsequent center with probability proportional to its squared distance from the nearest existing center. This yields provably better ($O(\log k)$-competitive) solutions and faster convergence than random seeding.
+
+\begin{remark}[Limitations of k-means]
+k-means assumes clusters that are spherical, similarly sized, and linearly separable; it is sensitive to scale (standardize first), to outliers (means are not robust), and to the choice of $k$. It cannot find elongated or nested shapes. Choose $k$ via the elbow of $\mathcal{J}$, the silhouette score, or the gap statistic.
+\end{remark}
+
+\subsection{Hierarchical Clustering}
+
+Hierarchical clustering builds a tree (\emph{dendrogram}) of nested clusters, requiring no pre-set $k$. \emph{Agglomerative} (bottom-up) clustering starts with each point as its own cluster and repeatedly merges the two closest clusters. ``Closest'' depends on the \emph{linkage}:
+\begin{itemize}
+\item \textbf{Single linkage:} distance between the two nearest points---finds elongated chains but suffers ``chaining.''
+\item \textbf{Complete linkage:} distance between the two farthest points---compact, equal-diameter clusters.
+\item \textbf{Average linkage:} mean pairwise distance---a compromise.
+\item \textbf{Ward's linkage:} merge the pair that least increases within-cluster variance---tends to give balanced, k-means-like clusters.
+\end{itemize}
+Cutting the dendrogram at a chosen height yields a flat clustering; the tree itself reveals structure at all scales. Cost is $O(n^2)$--$O(n^3)$, limiting it to modest $n$.
+
+\subsection{DBSCAN}
+
+DBSCAN (density-based spatial clustering) defines clusters as \emph{dense regions} separated by sparse ones, using two parameters: a radius \texttt{eps} ($\epsilon$) and \texttt{minPts}. A \emph{core point} has at least \texttt{minPts} neighbors within $\epsilon$. Clusters grow by connecting core points that are within $\epsilon$ of one another (and attaching border points); points in no dense region are labeled \emph{noise/outliers}.
+
+\textbf{Strengths:} discovers clusters of arbitrary shape, needs no $k$, and explicitly handles outliers. \textbf{Weaknesses:} struggles with clusters of varying density (a single $\epsilon$ cannot fit all), is sensitive to $\epsilon$/\texttt{minPts}, and degrades in high dimensions. A common heuristic sets \texttt{minPts} $\approx d+1$ and finds $\epsilon$ from the knee of the k-distance plot. (HDBSCAN extends it to varying densities.)
+
+\subsection{Gaussian Mixture Models and EM}
+
+A Gaussian mixture model (GMM) is a \emph{probabilistic} clustering: it assumes data are generated from a mixture of $K$ Gaussians,
+\[
+\Prob(\vect{x}) = \sum_{k=1}^{K}\pi_k\,\mathcal{N}(\vect{x};\vect{\mu}_k,\vect{\Sigma}_k), \qquad \sum_k \pi_k = 1.
+\]
+Unlike k-means' hard assignments, a GMM gives \emph{soft} memberships---the posterior probability that a point belongs to each component---and, via full covariances $\vect{\Sigma}_k$, can model elliptical, differently oriented clusters. (k-means is the limiting case of a GMM with shared spherical covariance and hard assignments.)
+
+Parameters are fit by \emph{expectation--maximization} (EM), which maximizes the likelihood via a two-step iteration:
+
+\textbf{E-step (responsibilities).} Given current parameters, compute the posterior that component $k$ generated point $i$:
+\[
+\gamma_{ik} = \frac{\pi_k\,\mathcal{N}(\vect{x}_i;\vect{\mu}_k,\vect{\Sigma}_k)}{\sum_{\ell}\pi_\ell\,\mathcal{N}(\vect{x}_i;\vect{\mu}_\ell,\vect{\Sigma}_\ell)}.
+\]
+
+\textbf{M-step (re-estimate).} Update parameters as responsibility-weighted statistics, with $N_k = \sum_i \gamma_{ik}$:
+\[
+\vect{\mu}_k = \frac{1}{N_k}\sum_i \gamma_{ik}\vect{x}_i,\quad
+\vect{\Sigma}_k = \frac{1}{N_k}\sum_i \gamma_{ik}(\vect{x}_i-\vect{\mu}_k)(\vect{x}_i-\vect{\mu}_k)\T,\quad
+\pi_k = \frac{N_k}{n}.
+\]
+
+\begin{theorem}[EM increases the likelihood]
+Each EM iteration maximizes a lower bound (the expected complete-data log-likelihood plus an entropy term) that touches the true log-likelihood at the current parameters. Consequently the observed-data log-likelihood is non-decreasing across iterations, and EM converges to a local maximum.
+\end{theorem}
+
+\textbf{When to use:} GMMs when you want soft assignments, elliptical clusters, or a generative density model, and can choose $K$ (e.g., by BIC). Like k-means, EM is sensitive to initialization (often seeded by k-means) and can converge to poor local optima.
+
+\begin{table}[t]
+\centering
+\caption{Clustering algorithms compared.}
+\begin{tabular}{@{}lllll@{}}
+\toprule
+Method & Needs $k$? & Cluster shape & Outliers & Cost \\
+\midrule
+k-means       & yes & spherical, equal-size & sensitive & $O(nkd)$ \\
+Hierarchical  & no (cut tree) & any (linkage-dep.) & sensitive & $O(n^2)$--$O(n^3)$ \\
+DBSCAN        & no  & arbitrary & explicit noise & $O(n\log n)$ \\
+GMM (EM)      & yes & elliptical & soft/sensitive & $O(nkd^2)$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\section{Nonlinear Dimensionality Reduction: t-SNE and UMAP}
+\label{sec:tsne_umap}
+
+PCA and LDA are linear---they can only rotate and project. When data lie on a curved, low-dimensional \emph{manifold} embedded in high-dimensional space, linear methods fail to unfold it. t-SNE and UMAP are nonlinear techniques designed primarily for \emph{visualization} in two or three dimensions, and they excel at revealing cluster structure.
+
+\subsection{t-SNE}
+
+\emph{t-distributed stochastic neighbor embedding} (t-SNE) converts high-dimensional distances into probabilities of neighborhood. In the original space it defines, for each pair, a Gaussian-based conditional probability $p_{ij}$ that $i$ would pick $j$ as a neighbor; the bandwidth per point is set by a \emph{perplexity} parameter (roughly the effective number of neighbors). In the low-dimensional map it defines a similar probability $q_{ij}$ but using a heavy-tailed \emph{Student-$t$} distribution:
+\[
+q_{ij} = \frac{(1+\norm{\vect{y}_i-\vect{y}_j}^2)^{-1}}{\sum_{k\ne \ell}(1+\norm{\vect{y}_k-\vect{y}_\ell}^2)^{-1}}.
+\]
+It then places the low-dimensional points $\vect{y}_i$ by minimizing the KL divergence $\KL(P\,\|\,Q)$ via gradient descent. The heavy tail combats the ``crowding problem,'' letting moderately distant points spread out so clusters separate cleanly.
+
+\subsection{UMAP}
+
+\emph{Uniform manifold approximation and projection} (UMAP) is grounded in manifold theory and topology. It builds a weighted k-nearest-neighbor graph approximating the manifold, then optimizes a low-dimensional layout so that its fuzzy graph matches, using a cross-entropy-like objective with attractive forces (edges) and repulsive forces (negative sampling). Compared with t-SNE, UMAP is typically \emph{faster}, scales to larger data, better preserves aspects of \emph{global} structure, and supports transforming new points.
+
+\subsection{Caveats: Reading These Plots Responsibly}
+
+\begin{remark}
+These embeddings are powerful but easy to over-interpret. Key caveats:
+\begin{itemize}
+\item \textbf{Distances between clusters are not meaningful.} The gap sizes and relative positions of clusters in a t-SNE/UMAP plot generally do not reflect true distances. Do not read ``cluster A is closer to B than to C.''
+\item \textbf{Cluster sizes are not meaningful.} t-SNE tends to equalize dense and sparse clusters, so apparent blob sizes say little about true spread or density.
+\item \textbf{Hyperparameters change the picture.} Perplexity (t-SNE) and \texttt{n\_neighbors}/\texttt{min\_dist} (UMAP) dramatically alter the layout; always inspect several settings.
+\item \textbf{They can invent structure.} Random noise can produce apparent clusters at some settings; do not treat separation as proof of real classes.
+\item \textbf{Non-deterministic and non-parametric (t-SNE).} Different runs differ; classic t-SNE cannot embed new points without refitting (UMAP can).
+\end{itemize}
+\textbf{When to use:} exploratory visualization and qualitative inspection of high-dimensional data (embeddings, single-cell data). Use PCA for interpretable variance/linear reduction and as a preprocessing step before t-SNE/UMAP; do not use these embeddings as features for downstream models or draw quantitative conclusions from their geometry.
+\end{remark}
+
+
+\section{Summary}
+
+We have surveyed the classical machine-learning toolkit through a single lens---hypothesis class, loss, regularizer, optimizer. Linear and logistic regression, unified as GLMs, give interpretable, convex baselines. Naive Bayes and kNN are simple, assumption-light workhorses. Decision trees provide interpretable nonlinearity and, through bagging (random forests) and boosting (gradient boosting and its optimized libraries), become the dominant approach to tabular data. SVMs and kernels formalize margin-based learning and nonlinear feature maps. On the unsupervised side, PCA and LDA give linear projections (unsupervised and supervised, respectively), clustering algorithms encode different notions of grouping, and t-SNE/UMAP unfold manifolds for visualization. No single method dominates: the right choice depends on data size and dimensionality, the need for interpretability versus accuracy, the shape of the true relationship, and the computational budget. Master the assumptions behind each, and you will know not just how to run these algorithms, but when---and why---to trust them.

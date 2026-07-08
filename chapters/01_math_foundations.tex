@@ -1,0 +1,1141 @@
+\chapter{Mathematical Foundations}
+\label{ch:math}
+
+Data science, analytics, and artificial intelligence are, at bottom, applied
+mathematics. Every model you will meet in this book---from linear regression to
+deep neural networks and probabilistic graphical models---is assembled from a
+small number of mathematical building blocks: linear algebra to represent and
+transform data, probability and statistics to reason under uncertainty,
+calculus and optimization to fit models to data, convex analysis to understand
+when that fitting is tractable, and information theory to quantify uncertainty
+and to design loss functions. This chapter assembles those foundations in one
+place. The goal is not encyclopedic completeness but a working, intuitive, and
+reasonably rigorous command of the tools that recur throughout the rest of the
+book.
+
+We assume you have seen calculus and some linear algebra before, but we develop
+the ideas from a modest starting point and emphasize the ``why does this matter
+in machine learning'' connections at every step. Read this chapter actively:
+work the examples with pencil and paper, and return to it as a reference when a
+later chapter invokes an eigendecomposition, a KL divergence, or a gradient.
+
+%======================================================================
+\section{Linear Algebra}
+\label{sec:linalg}
+%======================================================================
+
+Linear algebra is the language of data. A dataset with $n$ examples and $d$
+features is naturally a matrix $\vect{X} \in \R^{n \times d}$; a single example
+is a vector in $\R^d$; a linear model is a matrix--vector product; and training
+such a model amounts to solving or approximately solving a linear system. Even
+the nonlinear models of deep learning are, layer by layer, affine maps composed
+with simple nonlinearities. Fluency with vectors and matrices is therefore
+non-negotiable.
+
+\subsection{Vectors and Matrices}
+\label{sec:vectors-matrices}
+
+A \emph{vector} $\vect{x} \in \R^d$ is an ordered list of $d$ real numbers,
+written as a column by convention:
+\[
+\vect{x} = \begin{bmatrix} x_1 \\ x_2 \\ \vdots \\ x_d \end{bmatrix},
+\qquad
+\vect{x}\T = \begin{bmatrix} x_1 & x_2 & \cdots & x_d \end{bmatrix}.
+\]
+A \emph{matrix} $\vect{A} \in \R^{m \times n}$ is a rectangular array with $m$
+rows and $n$ columns; its $(i,j)$ entry is $A_{ij}$. We can view a matrix as a
+collection of column vectors, as a collection of row vectors, or---most
+importantly---as a \emph{linear map} $\vect{A}: \R^n \to \R^m$ that sends
+$\vect{x} \mapsto \vect{A}\vect{x}$.
+
+The \emph{inner product} (dot product) of two vectors in $\R^d$ is
+\[
+\langle \vect{x}, \vect{y} \rangle = \vect{x}\T \vect{y}
+= \sum_{i=1}^d x_i y_i .
+\]
+The Euclidean \emph{norm} is $\norm{\vect{x}}_2 = \sqrt{\vect{x}\T \vect{x}}$,
+and more generally the $\ell_p$ norm is
+$\norm{\vect{x}}_p = \left(\sum_i \abs{x_i}^p\right)^{1/p}$. Two important
+special cases are $\norm{\vect{x}}_1 = \sum_i \abs{x_i}$ (used in sparse-inducing
+regularization) and $\norm{\vect{x}}_\infty = \max_i \abs{x_i}$. The inner
+product encodes both length and angle through
+\[
+\langle \vect{x}, \vect{y} \rangle
+= \norm{\vect{x}}_2\,\norm{\vect{y}}_2 \cos\theta,
+\]
+so orthogonality ($\theta = 90^\circ$) is exactly $\vect{x}\T\vect{y} = 0$. The
+cosine similarity $\cos\theta = \vect{x}\T\vect{y}/(\norm{\vect{x}}\norm{\vect{y}})$
+is a workhorse of information retrieval and embedding-based search.
+
+\begin{keyidea}
+A matrix is best understood not as a grid of numbers but as a linear
+transformation of space. Everything else---inverse, determinant, rank,
+eigenvalues---describes how that transformation stretches, rotates, collapses,
+or preserves geometry.
+\end{keyidea}
+
+\subsection{Matrix Multiplication}
+\label{sec:matmul}
+
+If $\vect{A} \in \R^{m \times n}$ and $\vect{B} \in \R^{n \times p}$, their
+product $\vect{C} = \vect{A}\vect{B} \in \R^{m \times p}$ has entries
+\[
+C_{ij} = \sum_{k=1}^{n} A_{ik} B_{kj}.
+\]
+The inner dimensions must match. Matrix multiplication corresponds to
+\emph{composition of linear maps}: $(\vect{A}\vect{B})\vect{x}
+= \vect{A}(\vect{B}\vect{x})$, first apply $\vect{B}$, then $\vect{A}$. This is
+why it is associative, $(\vect{A}\vect{B})\vect{C} = \vect{A}(\vect{B}\vect{C})$,
+and distributive, but \emph{not} commutative in general:
+$\vect{A}\vect{B} \neq \vect{B}\vect{A}$.
+
+Several equivalent ``views'' of the product are worth internalizing, because
+different ones illuminate different algorithms:
+\begin{itemize}
+  \item \textbf{Inner-product view:} $C_{ij}$ is the dot product of row $i$ of
+        $\vect{A}$ with column $j$ of $\vect{B}$.
+  \item \textbf{Column view:} column $j$ of $\vect{C}$ is $\vect{A}$ times
+        column $j$ of $\vect{B}$; each output column is a linear combination of
+        the columns of $\vect{A}$.
+  \item \textbf{Outer-product view:} $\vect{A}\vect{B} = \sum_{k=1}^n
+        \vect{a}_k \vect{b}_k\T$, a sum of rank-one matrices, where
+        $\vect{a}_k$ is the $k$-th column of $\vect{A}$ and $\vect{b}_k\T$ the
+        $k$-th row of $\vect{B}$. This decomposition is the seed of low-rank
+        approximation.
+\end{itemize}
+The naive cost of multiplying two $n \times n$ matrices is $O(n^3)$; this single
+fact dominates the runtime of many machine-learning routines and motivates
+low-rank and structured approximations.
+
+The \emph{transpose} $\vect{A}\T$ swaps rows and columns, $(\vect{A}\T)_{ij}
+= A_{ji}$, and satisfies the reversal rule $(\vect{A}\vect{B})\T
+= \vect{B}\T\vect{A}\T$. A matrix is \emph{symmetric} if $\vect{A} = \vect{A}\T$;
+symmetric matrices (covariance matrices, Gram matrices, Hessians) have
+especially clean spectral structure, as we will see.
+
+\subsection{Identity, Inverse, and Linear Systems}
+\label{sec:inverse}
+
+The \emph{identity matrix} $\vect{I}_n$ has ones on the diagonal and zeros
+elsewhere and acts as the multiplicative identity: $\vect{A}\vect{I} = \vect{A}
+= \vect{I}\vect{A}$. A square matrix $\vect{A} \in \R^{n \times n}$ is
+\emph{invertible} (nonsingular) if there exists $\vect{A}^{-1}$ with
+\[
+\vect{A}\vect{A}^{-1} = \vect{A}^{-1}\vect{A} = \vect{I}.
+\]
+When it exists, the inverse is unique, and the linear system $\vect{A}\vect{x}
+= \vect{b}$ has the unique solution $\vect{x} = \vect{A}^{-1}\vect{b}$. The
+reversal rule holds again: $(\vect{A}\vect{B})^{-1}
+= \vect{B}^{-1}\vect{A}^{-1}$.
+
+\begin{remark}
+In practice one almost never forms $\vect{A}^{-1}$ explicitly to solve
+$\vect{A}\vect{x} = \vect{b}$. Explicit inversion is slower and numerically less
+stable than solving the system directly via LU, Cholesky, or QR factorization.
+Treat ``$\vect{A}^{-1}\vect{b}$'' as mathematical notation for ``solve the
+system,'' not as an algorithm.
+\end{remark}
+
+A useful identity that recurs in Bayesian updates and online learning is the
+\emph{Sherman--Morrison} formula for a rank-one update:
+\[
+(\vect{A} + \vect{u}\vect{v}\T)^{-1}
+= \vect{A}^{-1} - \frac{\vect{A}^{-1}\vect{u}\vect{v}\T \vect{A}^{-1}}
+{1 + \vect{v}\T \vect{A}^{-1}\vect{u}}.
+\]
+
+\subsection{Determinant}
+\label{sec:determinant}
+
+The \emph{determinant} $\det(\vect{A})$ of a square matrix is a scalar that
+measures the signed volume scaling factor of the linear map $\vect{A}$. If the
+unit cube is mapped to a parallelepiped, $\abs{\det(\vect{A})}$ is that
+parallelepiped's volume, and the sign records whether orientation is preserved.
+For a $2 \times 2$ matrix,
+\[
+\det\!\begin{bmatrix} a & b \\ c & d \end{bmatrix} = ad - bc.
+\]
+Key properties:
+\begin{itemize}
+  \item $\det(\vect{A}\vect{B}) = \det(\vect{A})\det(\vect{B})$.
+  \item $\det(\vect{A}\T) = \det(\vect{A})$ and
+        $\det(\vect{A}^{-1}) = 1/\det(\vect{A})$.
+  \item $\det(c\vect{A}) = c^n \det(\vect{A})$ for $\vect{A} \in
+        \R^{n\times n}$.
+  \item $\vect{A}$ is invertible if and only if $\det(\vect{A}) \neq 0$.
+  \item For triangular (and diagonal) matrices, the determinant is the product
+        of the diagonal entries.
+\end{itemize}
+Geometrically, $\det(\vect{A}) = 0$ means the map collapses volume to zero:
+some direction is squashed, information is lost, and the map is not invertible.
+In machine learning the determinant appears in the normalizing constant of the
+multivariate Gaussian density and, via the log-determinant, in the change-of-variables
+formula that underlies normalizing flows.
+
+\subsection{Rank}
+\label{sec:rank}
+
+The \emph{rank} of $\vect{A}$ is the dimension of its column space---the number
+of linearly independent columns (equivalently, of linearly independent rows).
+For $\vect{A} \in \R^{m \times n}$, $\rank(\vect{A}) \le \min(m,n)$; the matrix
+is \emph{full rank} when equality holds. Rank tells you the true dimensionality
+of the transformation's output: a rank-$r$ matrix maps all of $\R^n$ into an
+$r$-dimensional subspace.
+
+Rank is central to data analysis because real data matrices are often
+approximately low rank: features are correlated, and the ``effective''
+dimensionality is much smaller than the nominal number of columns. This is the
+premise behind principal component analysis, recommender systems (low-rank
+matrix completion), and model compression. A linear system $\vect{A}\vect{x}
+= \vect{b}$ has a solution if and only if $\vect{b}$ lies in the column space,
+i.e. $\rank([\vect{A}\ \vect{b}]) = \rank(\vect{A})$.
+
+\subsection{Trace}
+\label{sec:trace}
+
+The \emph{trace} of a square matrix is the sum of its diagonal entries,
+$\tr(\vect{A}) = \sum_i A_{ii}$. It is linear, $\tr(\vect{A} + \vect{B})
+= \tr(\vect{A}) + \tr(\vect{B})$, and enjoys the cyclic property
+\[
+\tr(\vect{A}\vect{B}\vect{C}) = \tr(\vect{B}\vect{C}\vect{A})
+= \tr(\vect{C}\vect{A}\vect{B}),
+\]
+valid whenever the products are defined. A remarkable fact is that the trace
+equals the sum of the eigenvalues, $\tr(\vect{A}) = \sum_i \lambda_i$, while the
+determinant equals their product, $\det(\vect{A}) = \prod_i \lambda_i$. The trace
+also gives a convenient way to write the Frobenius norm,
+$\norm{\vect{A}}_F^2 = \tr(\vect{A}\T\vect{A}) = \sum_{ij} A_{ij}^2$, which is
+the natural ``entrywise'' norm for matrices and the objective in many
+matrix-factorization problems. The cyclic trace trick is used constantly in
+matrix calculus derivations.
+
+\subsection{Eigenvalues and Eigenvectors}
+\label{sec:eigen}
+
+An \emph{eigenvector} of a square matrix $\vect{A}$ is a nonzero vector
+$\vect{v}$ whose direction is unchanged by $\vect{A}$; it is merely scaled by a
+scalar $\lambda$, the corresponding \emph{eigenvalue}:
+\[
+\vect{A}\vect{v} = \lambda \vect{v}, \qquad \vect{v} \neq \vect{0}.
+\]
+Eigenvectors are the ``natural axes'' of the transformation: along them, the
+matrix acts as simple scaling. Eigenvalues are found as the roots of the
+characteristic polynomial $\det(\vect{A} - \lambda \vect{I}) = 0$.
+
+\begin{definition}[Diagonalization]
+If $\vect{A} \in \R^{n\times n}$ has $n$ linearly independent eigenvectors
+collected as columns of $\vect{V}$, with eigenvalues on the diagonal of
+$\vect{\Lambda}$, then $\vect{A} = \vect{V}\vect{\Lambda}\vect{V}^{-1}$.
+Powers become easy: $\vect{A}^k = \vect{V}\vect{\Lambda}^k \vect{V}^{-1}$.
+\end{definition}
+
+The most important case for us is symmetric matrices.
+
+\begin{theorem}[Spectral Theorem]
+\label{thm:spectral}
+Every real symmetric matrix $\vect{A} = \vect{A}\T$ has an orthonormal basis of
+eigenvectors with real eigenvalues. Equivalently,
+$\vect{A} = \vect{Q}\vect{\Lambda}\vect{Q}\T$, where $\vect{Q}$ is orthogonal
+($\vect{Q}\T\vect{Q} = \vect{I}$) and $\vect{\Lambda}$ is diagonal and real.
+\end{theorem}
+
+This is the theoretical backbone of principal component analysis: the covariance
+matrix is symmetric, its eigenvectors are the principal directions of variation,
+and its eigenvalues are the variances captured along those directions.
+
+\begin{example}[Power iteration intuition]
+Repeatedly applying $\vect{A}$ to a generic vector amplifies the component along
+the eigenvector with the largest $\abs{\lambda}$. This is why the ``dominant''
+eigenvector emerges from iterating $\vect{v}_{t+1} = \vect{A}\vect{v}_t /
+\norm{\vect{A}\vect{v}_t}$---the mechanism behind Google's original PageRank
+computation, where the dominant eigenvector of a stochastic link matrix ranks
+web pages.
+\end{example}
+
+\subsection{Singular Value Decomposition}
+\label{sec:svd}
+
+Eigendecomposition is limited to square (ideally symmetric) matrices. The
+\emph{singular value decomposition} (SVD) generalizes it to \emph{any} matrix
+and is arguably the single most useful factorization in data science.
+
+\begin{theorem}[SVD]
+Any matrix $\vect{A} \in \R^{m\times n}$ can be written
+\[
+\vect{A} = \vect{U}\vect{\Sigma}\vect{V}\T,
+\]
+where $\vect{U} \in \R^{m\times m}$ and $\vect{V} \in \R^{n\times n}$ are
+orthogonal, and $\vect{\Sigma} \in \R^{m\times n}$ is ``diagonal'' with
+nonnegative entries $\sigma_1 \ge \sigma_2 \ge \cdots \ge 0$ called the
+\emph{singular values}.
+\end{theorem}
+
+The columns of $\vect{U}$ (left singular vectors) and $\vect{V}$ (right singular
+vectors) are orthonormal bases for the output and input spaces; the singular
+values state how much each direction is stretched. The number of nonzero
+singular values equals the rank. The connection to eigenvalues: the $\sigma_i$
+are the square roots of the eigenvalues of $\vect{A}\T\vect{A}$ (and of
+$\vect{A}\vect{A}\T$), and the right/left singular vectors are the corresponding
+eigenvectors.
+
+The SVD's practical power comes from the Eckart--Young theorem: truncating to
+the top $k$ singular values,
+\[
+\vect{A}_k = \sum_{i=1}^{k} \sigma_i \vect{u}_i \vect{v}_i\T,
+\]
+gives the \emph{best} rank-$k$ approximation of $\vect{A}$ in both the Frobenius
+and spectral norms. This underlies principal component analysis, latent semantic
+analysis, image compression, denoising, and matrix completion. The SVD also
+defines the \emph{Moore--Penrose pseudoinverse} $\vect{A}^{+} =
+\vect{V}\vect{\Sigma}^{+}\vect{U}\T$, which yields the minimum-norm least-squares
+solution when $\vect{A}$ is not square or not full rank.
+
+\begin{keyidea}
+If you remember one matrix factorization, make it the SVD. It reveals rank,
+gives the best low-rank approximation, solves least squares robustly, and unifies
+PCA, pseudoinverses, and dimensionality reduction.
+\end{keyidea}
+
+\subsection{Positive-Definite Matrices}
+\label{sec:pd}
+
+A symmetric matrix $\vect{A}$ is \emph{positive definite} (PD) if
+$\vect{x}\T\vect{A}\vect{x} > 0$ for all $\vect{x} \neq \vect{0}$, and
+\emph{positive semidefinite} (PSD) if $\vect{x}\T\vect{A}\vect{x} \ge 0$ for all
+$\vect{x}$. Equivalent characterizations:
+\begin{itemize}
+  \item all eigenvalues are positive (PD) / nonnegative (PSD);
+  \item there exists a factorization $\vect{A} = \vect{B}\T\vect{B}$ (for PD,
+        with $\vect{B}$ invertible); the Cholesky factorization $\vect{A} =
+        \vect{L}\vect{L}\T$ with $\vect{L}$ lower-triangular is the standard
+        computational form;
+  \item all leading principal minors are positive (Sylvester's criterion).
+\end{itemize}
+PSD matrices are ubiquitous: any covariance matrix is PSD, any Gram matrix
+$\vect{X}\T\vect{X}$ is PSD, and the Hessian of a convex function is PSD. The
+quadratic form $\vect{x}\T\vect{A}\vect{x}$ with $\vect{A}$ PD defines an
+ellipsoid, and its level sets are exactly the contours of a Gaussian
+log-density. Positive definiteness is precisely the condition under which a
+quadratic function has a unique minimum, which is why it governs the
+well-conditioning of optimization problems (Section~\ref{sec:convex}).
+
+\subsection{Projections and Orthogonality}
+\label{sec:projection}
+
+A set of vectors is \emph{orthonormal} if each has unit norm and any two are
+orthogonal. An \emph{orthogonal matrix} $\vect{Q}$ has orthonormal columns, so
+$\vect{Q}\T\vect{Q} = \vect{I}$; such matrices preserve lengths and angles
+($\norm{\vect{Q}\vect{x}} = \norm{\vect{x}}$) and represent rotations and
+reflections.
+
+Given a subspace $\mathcal{S}$, the \emph{orthogonal projection} of a vector
+$\vect{b}$ onto $\mathcal{S}$ is the closest point in $\mathcal{S}$ to
+$\vect{b}$. If the columns of $\vect{A}$ span $\mathcal{S}$ and are linearly
+independent, the projection matrix is
+\[
+\vect{P} = \vect{A}(\vect{A}\T\vect{A})^{-1}\vect{A}\T,
+\]
+and $\vect{P}\vect{b}$ is the projection. Projection matrices are symmetric and
+idempotent ($\vect{P}^2 = \vect{P}$). This is exactly the geometry of ordinary
+least squares.
+
+\begin{example}[Least squares as projection]
+To solve $\min_{\vect{w}} \norm{\vect{A}\vect{w} - \vect{b}}_2^2$, we seek the
+$\vect{w}$ making $\vect{A}\vect{w}$ the projection of $\vect{b}$ onto the column
+space of $\vect{A}$. The residual $\vect{b} - \vect{A}\vect{w}$ must be
+orthogonal to that space, giving the \emph{normal equations}
+\[
+\vect{A}\T\vect{A}\,\vect{w} = \vect{A}\T\vect{b}
+\quad\Longrightarrow\quad
+\vect{w} = (\vect{A}\T\vect{A})^{-1}\vect{A}\T\vect{b} = \vect{A}^{+}\vect{b}.
+\]
+Every linear regression you fit is, geometrically, a projection.
+\end{example}
+
+The Gram--Schmidt process orthonormalizes a set of vectors and, in matrix form,
+produces the QR factorization $\vect{A} = \vect{Q}\vect{R}$ with $\vect{Q}$
+orthonormal and $\vect{R}$ upper-triangular---the numerically preferred route to
+least squares.
+
+\subsection{Matrix Calculus Basics}
+\label{sec:matcalc}
+
+To optimize models we need derivatives of scalar functions with respect to
+vectors and matrices. We adopt the \emph{denominator layout} convention, in
+which the gradient of a scalar $f(\vect{x})$ has the same shape as $\vect{x}$:
+\[
+\nabla_{\vect{x}} f = \frac{\partial f}{\partial \vect{x}}
+= \begin{bmatrix} \partial f/\partial x_1 \\ \vdots \\ \partial f/\partial x_d
+\end{bmatrix}.
+\]
+A handful of identities cover most of what you will need; they can all be derived
+by writing out the scalar sums, but memorizing them saves time.
+
+\begin{table}[ht]
+\centering
+\caption{Common matrix-calculus identities (denominator layout).}
+\label{tab:matcalc}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Function $f$ & Gradient $\partial f/\partial \vect{x}$ \\
+\midrule
+$\vect{a}\T\vect{x}$              & $\vect{a}$ \\
+$\vect{x}\T\vect{A}\vect{x}$      & $(\vect{A} + \vect{A}\T)\vect{x}$ \\
+$\vect{x}\T\vect{A}\vect{x}$ ($\vect{A}$ symmetric) & $2\vect{A}\vect{x}$ \\
+$\norm{\vect{x}}_2^2 = \vect{x}\T\vect{x}$ & $2\vect{x}$ \\
+$\norm{\vect{A}\vect{x} - \vect{b}}_2^2$ & $2\vect{A}\T(\vect{A}\vect{x} - \vect{b})$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+For derivatives with respect to matrices, two identities recur:
+$\partial\,\tr(\vect{A}\vect{X})/\partial \vect{X} = \vect{A}\T$ and
+$\partial\,\log\det(\vect{X})/\partial \vect{X} = (\vect{X}^{-1})\T$. The trace
+and log-determinant identities appear when differentiating Gaussian
+log-likelihoods with respect to a covariance matrix.
+
+\begin{keyidea}
+Fitting a model almost always reduces to setting a gradient to zero (a closed-form
+solution when possible) or following the negative gradient downhill (when not).
+The matrix-calculus identities above are the bridge from a loss function to an
+update rule.
+\end{keyidea}
+
+%======================================================================
+\section{Probability and Statistics}
+\label{sec:prob}
+%======================================================================
+
+If linear algebra is the language of data, probability is the language of
+uncertainty. Real data are noisy, incomplete, and sampled; models must express
+degrees of belief, quantify risk, and generalize from finite samples to unseen
+cases. This section builds the probabilistic vocabulary and the two estimation
+principles---maximum likelihood and maximum a posteriori---that recur throughout
+machine learning, then covers the limit theorems and inference tools that justify
+learning from samples.
+
+\subsection{Sample Spaces and Axioms}
+\label{sec:sample-space}
+
+A probability model consists of a \emph{sample space} $\Omega$ (the set of
+possible outcomes), a collection of \emph{events} (subsets of $\Omega$), and a
+\emph{probability measure} $\Prob$ assigning to each event a number in $[0,1]$.
+Kolmogorov's axioms require $\Prob(\Omega) = 1$, $\Prob(A) \ge 0$, and countable
+additivity: for disjoint events $A_1, A_2, \dots$,
+\[
+\Prob\!\left(\bigcup_i A_i\right) = \sum_i \Prob(A_i).
+\]
+From these follow the familiar rules $\Prob(A^c) = 1 - \Prob(A)$ and the
+inclusion--exclusion identity $\Prob(A \cup B) = \Prob(A) + \Prob(B) -
+\Prob(A \cap B)$.
+
+\subsection{Conditional Probability and Bayes' Theorem}
+\label{sec:bayes}
+
+The \emph{conditional probability} of $A$ given $B$ (with $\Prob(B) > 0$) is
+\[
+\Prob(A \mid B) = \frac{\Prob(A \cap B)}{\Prob(B)},
+\]
+the probability of $A$ once we have learned that $B$ occurred. Rearranging gives
+the multiplication rule $\Prob(A \cap B) = \Prob(A \mid B)\Prob(B)$, and applying
+it in both orders yields the single most important formula in this book.
+
+\begin{theorem}[Bayes' Theorem]
+For events with positive probability,
+\[
+\Prob(A \mid B) = \frac{\Prob(B \mid A)\,\Prob(A)}{\Prob(B)}.
+\]
+If $\{A_i\}$ partition $\Omega$, the denominator expands by the law of total
+probability, $\Prob(B) = \sum_i \Prob(B \mid A_i)\Prob(A_i)$.
+\end{theorem}
+
+Bayes' theorem is how we invert conditional reasoning: it converts a generative
+statement (``how likely is this evidence given each hypothesis?'') into an
+inferential one (``how likely is each hypothesis given the evidence?''). In the
+language of Bayesian statistics,
+\[
+\underbrace{\Prob(\theta \mid \mathcal{D})}_{\text{posterior}}
+= \frac{\overbrace{\Prob(\mathcal{D} \mid \theta)}^{\text{likelihood}}
+\;\overbrace{\Prob(\theta)}^{\text{prior}}}
+{\underbrace{\Prob(\mathcal{D})}_{\text{evidence}}}.
+\]
+
+\begin{example}[The base-rate trap]
+A test for a disease is 99\% sensitive and 99\% specific, and the disease afflicts
+1 in 1000 people. A patient tests positive. What is the probability they are ill?
+With prior $\Prob(D) = 0.001$,
+\[
+\Prob(D \mid +) = \frac{0.99 \times 0.001}
+{0.99 \times 0.001 + 0.01 \times 0.999} \approx 0.09.
+\]
+Despite the ``99\% accurate'' test, there is only about a 9\% chance of illness,
+because healthy people vastly outnumber sick ones. Ignoring the base rate (the
+prior) is a classic and costly error.
+\end{example}
+
+\subsection{Random Variables}
+\label{sec:rv}
+
+A \emph{random variable} $X$ is a function from the sample space to the reals; it
+attaches a number to each outcome. \emph{Discrete} random variables take values
+in a countable set and are described by a probability mass function (PMF)
+$p(x) = \Prob(X = x)$; \emph{continuous} random variables are described by a
+probability density function (PDF) $f(x) \ge 0$ with $\int f(x)\,dx = 1$, where
+$\Prob(a \le X \le b) = \int_a^b f(x)\,dx$. In both cases the \emph{cumulative
+distribution function} (CDF) is $F(x) = \Prob(X \le x)$.
+
+\subsection{Expectation, Variance, Covariance, Correlation}
+\label{sec:moments}
+
+The \emph{expectation} (mean) of $X$ is its probability-weighted average,
+\[
+\E[X] = \sum_x x\,p(x) \quad\text{(discrete)}, \qquad
+\E[X] = \int x\,f(x)\,dx \quad\text{(continuous)}.
+\]
+Expectation is linear: $\E[aX + bY] = a\E[X] + b\E[Y]$ regardless of
+dependence. The \emph{variance} measures spread,
+\[
+\Var(X) = \E\!\big[(X - \E[X])^2\big] = \E[X^2] - (\E[X])^2,
+\]
+with standard deviation $\sqrt{\Var(X)}$. For two variables, the
+\emph{covariance}
+\[
+\Cov(X,Y) = \E\!\big[(X - \E[X])(Y - \E[Y])\big] = \E[XY] - \E[X]\E[Y]
+\]
+measures linear co-movement, and the \emph{correlation}
+$\rho = \Cov(X,Y)/(\sqrt{\Var(X)}\sqrt{\Var(Y)}) \in [-1,1]$ is its
+scale-free version. Note $\Var(aX + b) = a^2\Var(X)$, and for the sum of two
+variables $\Var(X + Y) = \Var(X) + \Var(Y) + 2\Cov(X,Y)$. For a random vector
+$\vect{x} \in \R^d$, the \emph{covariance matrix} $\vect{\Sigma} =
+\E[(\vect{x} - \vect{\mu})(\vect{x} - \vect{\mu})\T]$ is symmetric PSD; its
+eigenvectors are the principal component directions of the data.
+
+\begin{remark}
+Zero correlation does not imply independence. Correlation captures only
+\emph{linear} dependence: $X$ and $Y = X^2$ (with $X$ symmetric about zero) are
+uncorrelated yet clearly dependent. Independence is the stronger condition
+introduced below.
+\end{remark}
+
+\subsection{Joint, Marginal, and Conditional Distributions; Independence}
+\label{sec:joint}
+
+For two random variables the \emph{joint} distribution $p(x,y)$ specifies the
+probability of each pair. The \emph{marginal} recovers one variable by summing
+(or integrating) out the other, $p(x) = \sum_y p(x,y)$, and the
+\emph{conditional} is $p(y \mid x) = p(x,y)/p(x)$. Two variables are
+\emph{independent}, written $X \perp Y$, exactly when the joint factorizes:
+\[
+p(x,y) = p(x)\,p(y) \quad\Longleftrightarrow\quad p(y \mid x) = p(y).
+\]
+Independence lets a high-dimensional joint distribution factor into small pieces,
+which is what makes probabilistic models tractable; the naive Bayes classifier,
+for instance, assumes features are conditionally independent given the label.
+
+\subsection{Key Distributions}
+\label{sec:distributions}
+
+A working data scientist should recognize a small zoo of distributions on sight.
+Table~\ref{tab:distributions} summarizes the essentials; we then comment on where
+each arises.
+
+\begin{table}[ht]
+\centering
+\caption{Common probability distributions.}
+\label{tab:distributions}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Distribution & Support & Mean & Variance \\
+\midrule
+Bernoulli$(p)$      & $\{0,1\}$        & $p$              & $p(1-p)$ \\
+Binomial$(n,p)$     & $\{0,\dots,n\}$  & $np$             & $np(1-p)$ \\
+Categorical$(\vect{p})$ & $\{1,\dots,K\}$ & ---           & --- \\
+Poisson$(\lambda)$  & $\{0,1,2,\dots\}$& $\lambda$        & $\lambda$ \\
+Gaussian$(\mu,\sigma^2)$ & $\R$        & $\mu$            & $\sigma^2$ \\
+Exponential$(\lambda)$ & $[0,\infty)$  & $1/\lambda$      & $1/\lambda^2$ \\
+Gamma$(\alpha,\beta)$ & $[0,\infty)$   & $\alpha/\beta$   & $\alpha/\beta^2$ \\
+Beta$(\alpha,\beta)$  & $[0,1]$        & $\frac{\alpha}{\alpha+\beta}$ & --- \\
+Dirichlet$(\vect{\alpha})$ & simplex   & ---              & --- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Bernoulli and Binomial.} A \emph{Bernoulli}$(p)$ variable is a single
+coin flip with PMF $p^x(1-p)^{1-x}$ for $x \in \{0,1\}$. Summing $n$ independent
+Bernoulli trials gives a \emph{Binomial}$(n,p)$ with PMF
+$\binom{n}{x}p^x(1-p)^{n-x}$. These model binary outcomes: click/no-click,
+success/failure. Logistic regression models the Bernoulli parameter as a function
+of features.
+
+\paragraph{Categorical and Multinomial.} The \emph{Categorical} distribution
+generalizes Bernoulli to $K$ outcomes with probabilities $\vect{p}$ summing to
+one; it is the label distribution in multi-class classification and the output of
+a softmax layer. Its $n$-trial extension is the multinomial.
+
+\paragraph{Gaussian (Normal).} The \emph{Gaussian} is the default model for
+continuous noise, justified by the Central Limit Theorem. Its density is
+\[
+f(x) = \frac{1}{\sqrt{2\pi\sigma^2}}
+\exp\!\left(-\frac{(x-\mu)^2}{2\sigma^2}\right),
+\]
+and the multivariate form for $\vect{x} \in \R^d$ is
+\[
+f(\vect{x}) = \frac{1}{(2\pi)^{d/2}\abs{\vect{\Sigma}}^{1/2}}
+\exp\!\left(-\tfrac{1}{2}(\vect{x}-\vect{\mu})\T
+\vect{\Sigma}^{-1}(\vect{x}-\vect{\mu})\right),
+\]
+where the quadratic form in the exponent is exactly the PD-matrix machinery of
+Section~\ref{sec:pd}, and $\abs{\vect{\Sigma}}$ is the determinant.
+
+\paragraph{Poisson and Exponential.} The \emph{Poisson}$(\lambda)$ counts rare
+events in a fixed interval (arrivals, defects, mutations) with PMF $e^{-\lambda}
+\lambda^x / x!$. The \emph{Exponential}$(\lambda)$ models the continuous waiting
+time between such events and is memoryless. Both appear in queueing, reliability,
+and survival analysis.
+
+\paragraph{Gamma, Beta, Dirichlet.} These are the workhorses of Bayesian
+modeling. The \emph{Gamma} generalizes the exponential and is the conjugate prior
+for a Poisson rate or a Gaussian precision. The \emph{Beta}$(\alpha,\beta)$
+distribution over $[0,1]$ is the conjugate prior for a Bernoulli/Binomial
+probability: observing successes and failures simply increments $\alpha$ and
+$\beta$. The \emph{Dirichlet} generalizes the Beta to the probability simplex and
+is the conjugate prior for the Categorical/Multinomial---the foundation of topic
+models such as latent Dirichlet allocation.
+
+\begin{remark}[Conjugacy]
+A prior is \emph{conjugate} to a likelihood when the posterior belongs to the same
+family as the prior. Conjugate pairs (Beta--Bernoulli, Dirichlet--Categorical,
+Gamma--Poisson, Gaussian--Gaussian) make Bayesian updating a matter of arithmetic
+on parameters rather than intractable integration, which is why they are worth
+memorizing.
+\end{remark}
+
+\subsection{Maximum Likelihood Estimation}
+\label{sec:mle}
+
+Given data $\mathcal{D} = \{x_1, \dots, x_n\}$ modeled as independent draws from a
+distribution $p(x \mid \theta)$, the \emph{likelihood} is $L(\theta) =
+\prod_{i=1}^n p(x_i \mid \theta)$. The \emph{maximum likelihood estimate} (MLE) is
+the parameter that makes the observed data most probable:
+\[
+\hat{\theta}_{\mathrm{MLE}} = \argmax_{\theta} \prod_{i=1}^n p(x_i \mid \theta)
+= \argmax_{\theta} \sum_{i=1}^n \log p(x_i \mid \theta).
+\]
+We maximize the \emph{log}-likelihood because the log turns products into sums
+(numerically stable, easy to differentiate) without changing the argmax.
+
+\begin{example}[MLE for a Gaussian]
+For $x_i \sim \mathcal{N}(\mu, \sigma^2)$, the log-likelihood is
+\[
+\ell(\mu,\sigma^2) = -\frac{n}{2}\log(2\pi\sigma^2)
+- \frac{1}{2\sigma^2}\sum_{i=1}^n (x_i - \mu)^2.
+\]
+Setting $\partial \ell/\partial \mu = 0$ gives
+$\hat{\mu} = \frac{1}{n}\sum_i x_i$, the sample mean. Setting
+$\partial \ell/\partial \sigma^2 = 0$ gives
+$\hat{\sigma}^2 = \frac{1}{n}\sum_i (x_i - \hat{\mu})^2$, the sample variance
+(with divisor $n$, so the MLE of variance is slightly biased downward).
+\end{example}
+
+\begin{example}[MLE for a Bernoulli]
+For $n$ coin flips with $k$ heads, $\ell(p) = k\log p + (n-k)\log(1-p)$. Setting
+the derivative to zero, $k/p - (n-k)/(1-p) = 0$, gives the intuitive
+$\hat{p} = k/n$, the empirical frequency.
+\end{example}
+
+A deep and unifying fact: minimizing the cross-entropy / negative log-likelihood
+loss used to train classifiers and language models \emph{is} maximum likelihood
+estimation, and minimizing squared error is MLE under a Gaussian-noise assumption.
+The loss functions of machine learning are not arbitrary---they are
+log-likelihoods.
+
+\subsection{Maximum a Posteriori Estimation}
+\label{sec:map}
+
+MLE uses only the data. The \emph{maximum a posteriori} (MAP) estimate folds in a
+prior belief $p(\theta)$ via Bayes' theorem:
+\[
+\hat{\theta}_{\mathrm{MAP}} = \argmax_\theta p(\theta \mid \mathcal{D})
+= \argmax_\theta \left[\sum_{i=1}^n \log p(x_i \mid \theta)
++ \log p(\theta)\right].
+\]
+The evidence $\Prob(\mathcal{D})$ drops out because it does not depend on
+$\theta$. MAP is MLE plus a regularizing term $\log p(\theta)$.
+
+\begin{example}[Ridge regression is MAP]
+Consider linear regression with Gaussian noise and a Gaussian prior
+$\vect{w} \sim \mathcal{N}(\vect{0}, \tau^2 \vect{I})$ on the weights. The MAP
+objective is
+\[
+-\log p(\vect{w} \mid \mathcal{D}) \propto
+\frac{1}{2\sigma^2}\sum_i (y_i - \vect{w}\T\vect{x}_i)^2
++ \frac{1}{2\tau^2}\norm{\vect{w}}_2^2,
+\]
+which is exactly ridge (L2-regularized) regression with penalty
+$\lambda = \sigma^2/\tau^2$. Similarly, a Laplace prior yields L1 (lasso)
+regularization. Regularization is a prior in disguise.
+\end{example}
+
+\begin{keyidea}
+MLE picks the parameters that best explain the data; MAP picks the parameters
+that best balance the data against prior belief. As the sample size grows, the
+prior's influence fades and MAP converges to MLE.
+\end{keyidea}
+
+\subsection{Law of Large Numbers}
+\label{sec:lln}
+
+Why can we estimate an expectation by an average at all? The \emph{Law of Large
+Numbers} (LLN) guarantees it.
+
+\begin{theorem}[Law of Large Numbers]
+Let $X_1, X_2, \dots$ be i.i.d.\ with finite mean $\mu = \E[X]$. Then the sample
+mean converges to the true mean: $\bar{X}_n = \frac{1}{n}\sum_{i=1}^n X_i \to \mu$
+as $n \to \infty$ (almost surely, in the strong form).
+\end{theorem}
+
+The LLN is the theoretical license for Monte Carlo estimation, for evaluating a
+model's accuracy on a large test set, and for the frequentist interpretation of
+probability as long-run frequency. It says averages stabilize; it does \emph{not}
+say how fast---that is the province of the next theorem.
+
+\subsection{Central Limit Theorem}
+\label{sec:clt}
+
+\begin{theorem}[Central Limit Theorem]
+Let $X_1, \dots, X_n$ be i.i.d.\ with mean $\mu$ and finite variance $\sigma^2$.
+Then the standardized sample mean converges in distribution to a standard
+Gaussian:
+\[
+\frac{\bar{X}_n - \mu}{\sigma/\sqrt{n}} \;\xrightarrow{d}\; \mathcal{N}(0,1)
+\quad\text{as } n \to \infty.
+\]
+\end{theorem}
+
+The CLT is astonishing: whatever the shape of the underlying distribution (as
+long as variance is finite), the distribution of the sample mean becomes Gaussian,
+with fluctuations shrinking as $1/\sqrt{n}$. This explains why the Gaussian is
+everywhere, why the standard error of an estimate scales as $1/\sqrt{n}$ (quadruple
+the data to halve the error), and why the confidence intervals below take a
+Gaussian form.
+
+\subsection{Confidence Intervals and Hypothesis Testing}
+\label{sec:stat-inference}
+
+The CLT lets us quantify uncertainty in an estimate. A \emph{confidence interval}
+(CI) is a random interval that traps the true parameter with a specified
+long-run frequency. For a mean with known or well-estimated standard error, an
+approximate 95\% CI is
+\[
+\bar{X}_n \pm 1.96 \cdot \frac{s}{\sqrt{n}},
+\]
+where $s$ is the sample standard deviation and $1.96$ is the $0.975$ quantile of
+the standard normal (use the $t$-distribution for small $n$). The correct reading
+is frequentist: over many repeated samples, 95\% of such intervals contain the
+true mean. It is \emph{not} a 95\% probability that this particular interval
+contains it.
+
+\emph{Hypothesis testing} formalizes ``is this effect real or could it be noise?''
+We posit a \emph{null hypothesis} $H_0$ (e.g. ``the two variants convert at the
+same rate''), compute a \emph{test statistic}, and evaluate the \emph{$p$-value}:
+the probability, \emph{assuming $H_0$ is true}, of observing a statistic at least
+as extreme as the one obtained. If $p$ falls below a preset significance level
+$\alpha$ (commonly $0.05$), we reject $H_0$.
+
+\begin{remark}[Reading $p$-values honestly]
+A $p$-value is \emph{not} the probability that $H_0$ is true, and statistical
+significance is not practical importance. Two errors frame the trade-off: a
+\emph{Type I error} (false positive) rejects a true null with probability
+$\alpha$; a \emph{Type II error} (false negative) fails to reject a false null.
+The \emph{power} $1 - \beta$ is the probability of correctly detecting a real
+effect, and it grows with sample size and effect size. Beware of testing many
+hypotheses at once without correction ($p$-hacking): at $\alpha = 0.05$, one in
+twenty pure-noise tests will appear ``significant.''
+\end{remark}
+
+%======================================================================
+\section{Calculus and Optimization Primitives}
+\label{sec:calculus}
+%======================================================================
+
+Training a model means minimizing a loss function, and minimization is calculus.
+This section collects the differential tools---gradients, Jacobians, Hessians,
+the chain rule, and Taylor expansion---that power gradient descent and
+backpropagation, then applies them to the losses you will meet most often.
+
+\subsection{Partial Derivatives and the Gradient}
+\label{sec:gradient}
+
+For a scalar function $f: \R^d \to \R$, the \emph{partial derivative}
+$\partial f/\partial x_i$ measures the rate of change as we vary $x_i$ alone. The
+\emph{gradient} stacks all partials into a vector,
+\[
+\nabla f(\vect{x}) = \left[\frac{\partial f}{\partial x_1}, \dots,
+\frac{\partial f}{\partial x_d}\right]\T .
+\]
+Its two key properties drive all of gradient-based optimization: the gradient
+\emph{points in the direction of steepest ascent}, and it is \emph{orthogonal to
+the level sets} (contours) of $f$. Consequently $-\nabla f$ points downhill
+fastest, which is exactly the update direction of \emph{gradient descent},
+\[
+\vect{x}_{t+1} = \vect{x}_t - \eta\,\nabla f(\vect{x}_t),
+\]
+with step size (learning rate) $\eta > 0$. At any local minimum, the gradient
+vanishes: $\nabla f(\vect{x}^\star) = \vect{0}$.
+
+\subsection{Jacobian}
+\label{sec:jacobian}
+
+For a vector-valued function $\vect{f}: \R^n \to \R^m$, the \emph{Jacobian} is
+the $m \times n$ matrix of all first-order partials,
+\[
+\vect{J}_{ij} = \frac{\partial f_i}{\partial x_j},
+\qquad
+\vect{J} = \begin{bmatrix}
+\frac{\partial f_1}{\partial x_1} & \cdots & \frac{\partial f_1}{\partial x_n}\\
+\vdots & \ddots & \vdots \\
+\frac{\partial f_m}{\partial x_1} & \cdots & \frac{\partial f_m}{\partial x_n}
+\end{bmatrix}.
+\]
+The Jacobian is the best local linear approximation of $\vect{f}$: near a point
+$\vect{x}_0$, $\vect{f}(\vect{x}_0 + \vect{\delta}) \approx \vect{f}(\vect{x}_0)
++ \vect{J}\vect{\delta}$. When $m = 1$ the Jacobian is the (transposed) gradient;
+when $m = n$ its determinant is the local volume-scaling factor used in the
+change-of-variables formula. Backpropagation is, in essence, the repeated
+application of Jacobians via the chain rule.
+
+\subsection{Hessian}
+\label{sec:hessian}
+
+The \emph{Hessian} of a scalar function $f: \R^d \to \R$ is the symmetric matrix
+of second partial derivatives,
+\[
+\vect{H}_{ij} = \frac{\partial^2 f}{\partial x_i \partial x_j}.
+\]
+It describes the local curvature. At a critical point where $\nabla f =
+\vect{0}$, the Hessian classifies the point via its eigenvalues (the second
+derivative test): PD Hessian $\Rightarrow$ local minimum, ND Hessian $\Rightarrow$
+local maximum, indefinite Hessian $\Rightarrow$ saddle point. The condition
+number of the Hessian (ratio of largest to smallest eigenvalue) controls how
+elongated the loss ``bowl'' is and hence how slowly gradient descent zig-zags;
+this is why ill-conditioned problems are hard and why second-order methods and
+preconditioning help.
+
+\subsection{Chain Rule}
+\label{sec:chainrule}
+
+The chain rule differentiates compositions. In the scalar case, if $z = f(g(x))$
+then $\frac{dz}{dx} = f'(g(x))\,g'(x)$. In the vector case, for a composition
+$\vect{z} = \vect{f}(\vect{g}(\vect{x}))$ the Jacobians multiply:
+\[
+\vect{J}_{\vect{z}/\vect{x}} = \vect{J}_{\vect{z}/\vect{y}}\,
+\vect{J}_{\vect{y}/\vect{x}}, \qquad \vect{y} = \vect{g}(\vect{x}).
+\]
+This single rule, applied layer by layer from output back to input, \emph{is}
+the backpropagation algorithm. Reverse-mode automatic differentiation is simply
+an efficient bookkeeping of these Jacobian--vector products that avoids forming
+the full matrices, letting us compute the gradient of a scalar loss with respect
+to millions of parameters in one backward pass.
+
+\begin{keyidea}
+Backpropagation is not a special trick; it is the multivariate chain rule
+executed in reverse, reusing intermediate results. Understanding the chain rule
+demystifies deep learning's core computation.
+\end{keyidea}
+
+\subsection{Taylor Expansion}
+\label{sec:taylor}
+
+\emph{Taylor's theorem} approximates a smooth function near a point by a
+polynomial. To second order, for $f: \R^d \to \R$ around $\vect{x}_0$,
+\[
+f(\vect{x}_0 + \vect{\delta}) \approx f(\vect{x}_0)
++ \nabla f(\vect{x}_0)\T \vect{\delta}
++ \tfrac{1}{2}\vect{\delta}\T \vect{H}(\vect{x}_0)\,\vect{\delta}.
+\]
+This local quadratic model is the theoretical basis of many optimizers. Setting
+the gradient of the quadratic to zero yields \emph{Newton's method},
+\[
+\vect{x}_{t+1} = \vect{x}_t - \vect{H}^{-1}\nabla f(\vect{x}_t),
+\]
+which converges quadratically near a minimum but requires the (expensive) Hessian.
+Gradient descent uses only the first-order term; quasi-Newton methods (e.g.
+L-BFGS) approximate $\vect{H}^{-1}$ from gradient history. Taylor expansion also
+justifies the local linearization behind trust-region methods and much
+convergence analysis.
+
+\subsection{Gradients and Hessians of Common ML Losses}
+\label{sec:loss-grads}
+
+We now apply the machinery to the losses that recur throughout the book.
+
+\paragraph{Squared error (linear regression).} With
+$f(\vect{w}) = \tfrac{1}{2}\norm{\vect{X}\vect{w} - \vect{y}}_2^2$,
+\[
+\nabla f = \vect{X}\T(\vect{X}\vect{w} - \vect{y}), \qquad
+\vect{H} = \vect{X}\T\vect{X}.
+\]
+The Hessian is constant and PSD, so the loss is convex with a closed-form
+minimizer, the normal equations of Section~\ref{sec:projection}.
+
+\paragraph{Logistic regression (binary cross-entropy).} With sigmoid
+$\sigma(z) = 1/(1 + e^{-z})$, predictions $\hat{y}_i = \sigma(\vect{w}\T
+\vect{x}_i)$, and loss
+$f(\vect{w}) = -\sum_i [y_i \log \hat{y}_i + (1-y_i)\log(1-\hat{y}_i)]$,
+\[
+\nabla f = \sum_{i=1}^n (\hat{y}_i - y_i)\,\vect{x}_i
+= \vect{X}\T(\hat{\vect{y}} - \vect{y}),
+\]
+\[
+\vect{H} = \sum_{i=1}^n \hat{y}_i(1-\hat{y}_i)\,\vect{x}_i\vect{x}_i\T
+= \vect{X}\T \vect{S}\vect{X},
+\]
+where $\vect{S}$ is diagonal with entries $\hat{y}_i(1-\hat{y}_i) \ge 0$. The
+Hessian is PSD, so logistic regression is convex---no bad local minima. The
+gradient's ``(prediction $-$ target) times input'' form is not a coincidence: it
+reappears for softmax and, indeed, for any generalized linear model, because they
+all descend from exponential-family log-likelihoods.
+
+\paragraph{Softmax cross-entropy (multi-class).} With logits $\vect{z} =
+\vect{W}\vect{x}$, softmax $\hat{y}_k = e^{z_k}/\sum_j e^{z_j}$, and one-hot target
+$\vect{y}$, the gradient with respect to the logits is the clean expression
+$\partial f/\partial \vect{z} = \hat{\vect{y}} - \vect{y}$. This elegant form is
+why softmax cross-entropy is the default classification loss.
+
+%======================================================================
+\section{Convex Analysis}
+\label{sec:convex}
+%======================================================================
+
+Optimization is easy when the landscape has a single valley and hard when it is
+riddled with local minima. \emph{Convexity} is the precise property that
+separates these worlds: for convex problems, any local minimum is global, and
+efficient algorithms find it. Understanding convexity tells you which models come
+with optimization guarantees (linear/logistic regression, SVMs, lasso) and why
+deep networks---being nonconvex---require more care and offer no such guarantees.
+
+\subsection{Convex Sets and Functions}
+\label{sec:convex-sets}
+
+\begin{definition}[Convex set]
+A set $\mathcal{C} \subseteq \R^d$ is \emph{convex} if the line segment between
+any two of its points stays inside it: for all $\vect{x}, \vect{y} \in
+\mathcal{C}$ and $t \in [0,1]$, $t\vect{x} + (1-t)\vect{y} \in \mathcal{C}$.
+\end{definition}
+
+\begin{definition}[Convex function]
+A function $f: \mathcal{C} \to \R$ on a convex domain is \emph{convex} if for all
+$\vect{x}, \vect{y}$ and $t \in [0,1]$,
+\[
+f\big(t\vect{x} + (1-t)\vect{y}\big) \le t f(\vect{x}) + (1-t) f(\vect{y}).
+\]
+Geometrically, the chord between any two points on the graph lies on or above the
+graph. It is \emph{strictly} convex if the inequality is strict for $\vect{x}
+\neq \vect{y}$ and $t \in (0,1)$.
+\end{definition}
+
+The single most important consequence:
+
+\begin{theorem}
+For a convex function, every local minimum is a global minimum. If the function
+is strictly convex, the minimizer is unique.
+\end{theorem}
+
+This is why convexity matters: local search (gradient descent) cannot get trapped
+in a suboptimal valley, because there are none. A related pillar is
+\emph{Jensen's inequality}: for convex $f$, $f(\E[X]) \le \E[f(X)]$, which we
+invoke when deriving the evidence lower bound and other variational bounds.
+
+\subsection{First- and Second-Order Conditions}
+\label{sec:convex-conditions}
+
+For differentiable functions, convexity has clean derivative-based tests.
+
+\begin{proposition}[First-order condition]
+A differentiable $f$ is convex if and only if it lies above all its tangent
+planes:
+\[
+f(\vect{y}) \ge f(\vect{x}) + \nabla f(\vect{x})\T(\vect{y} - \vect{x})
+\quad \text{for all } \vect{x}, \vect{y}.
+\]
+A consequence is that $\nabla f(\vect{x}^\star) = \vect{0}$ is not just
+necessary but \emph{sufficient} for a global minimum.
+\end{proposition}
+
+\begin{proposition}[Second-order condition]
+A twice-differentiable $f$ is convex if and only if its Hessian is positive
+semidefinite everywhere, $\vect{H}(\vect{x}) \succeq \vect{0}$. If $\vect{H}
+\succ \vect{0}$ (positive definite) everywhere, $f$ is strictly convex.
+\end{proposition}
+
+This connects convexity directly to the linear algebra of
+Section~\ref{sec:pd}: checking convexity of a smooth loss reduces to checking
+that its Hessian is PSD---which is exactly what we verified above for squared error
+and logistic loss.
+
+\subsection{Strong Convexity and Lipschitz Continuity}
+\label{sec:strong-convex}
+
+Two quantitative refinements control \emph{how fast} optimization converges.
+
+\begin{definition}[Strong convexity]
+$f$ is \emph{$\mu$-strongly convex} if $f(\vect{x}) - \tfrac{\mu}{2}
+\norm{\vect{x}}_2^2$ is convex, equivalently $\vect{H} \succeq \mu\vect{I}$ with
+$\mu > 0$. Strong convexity forces at least a quadratic ``upward curvature'' in
+every direction, guaranteeing a unique minimizer and, crucially, a linear
+(geometric) convergence rate for gradient descent.
+\end{definition}
+
+\begin{definition}[Lipschitz smoothness]
+A gradient is \emph{$L$-Lipschitz} if $\norm{\nabla f(\vect{x}) -
+\nabla f(\vect{y})}_2 \le L\norm{\vect{x} - \vect{y}}_2$, equivalently
+$\vect{H} \preceq L\vect{I}$. This bounds how fast the gradient can change and
+tells us a safe step size: gradient descent with $\eta \le 1/L$ is guaranteed to
+decrease the objective.
+\end{definition}
+
+When a function is both $\mu$-strongly convex and $L$-smooth, the ratio
+$\kappa = L/\mu$ is its \emph{condition number}, and gradient descent converges at
+a rate governed by $(1 - 1/\kappa)$ per step. Small $\kappa$ (well-conditioned,
+round bowls) means fast convergence; large $\kappa$ (ill-conditioned, elongated
+valleys) means slow zig-zagging. This single ratio explains a great deal of
+practical optimizer behavior and motivates normalization, preconditioning, and
+momentum.
+
+\begin{keyidea}
+Convexity guarantees you \emph{can} find the global optimum; strong convexity and
+smoothness together tell you \emph{how quickly}. The condition number $\kappa =
+L/\mu$ is the headline number for convergence speed.
+\end{keyidea}
+
+\begin{remark}[Nonconvexity in deep learning]
+Neural network losses are highly nonconvex, so none of these global guarantees
+apply. In practice, though, the picture is less bleak than it sounds: in very high
+dimensions most critical points are saddle points rather than poor local minima,
+and stochastic gradient descent, with the help of overparameterization, reliably
+finds solutions that generalize well. The convex theory remains the conceptual
+baseline against which we understand these harder problems.
+\end{remark}
+
+%======================================================================
+\section{Information Theory}
+\label{sec:infotheory}
+%======================================================================
+
+Information theory, founded by Claude Shannon, quantifies uncertainty and
+information in bits (or nats). For data science it provides the vocabulary of
+entropy and divergence that defines classification losses, measures statistical
+dependence, drives decision-tree splits, and grounds variational inference. Its
+central objects turn out to be exactly the loss functions we already derived from
+maximum likelihood---a satisfying convergence of two viewpoints.
+
+\subsection{Entropy}
+\label{sec:entropy}
+
+The \emph{entropy} of a discrete random variable $X$ with PMF $p$ measures its
+average uncertainty:
+\[
+H(X) = -\sum_x p(x) \log p(x) = \E[-\log p(X)].
+\]
+With base-2 logarithms entropy is measured in \emph{bits}; with natural logarithms
+in \emph{nats}. Entropy is maximized by the uniform distribution (maximum
+uncertainty) and is zero for a deterministic outcome (no uncertainty). The
+quantity $-\log p(x)$ is the ``surprise'' or information content of outcome $x$:
+rare events are surprising and carry more information. Shannon's source-coding
+theorem gives entropy its operational meaning as the minimum average number of
+bits needed to encode outcomes of $X$.
+
+\subsection{Joint and Conditional Entropy}
+\label{sec:joint-entropy}
+
+For a pair $(X, Y)$, the \emph{joint entropy} is $H(X,Y) = -\sum_{x,y} p(x,y)
+\log p(x,y)$, and the \emph{conditional entropy}
+\[
+H(Y \mid X) = -\sum_{x,y} p(x,y) \log p(y \mid x)
+= H(X,Y) - H(X)
+\]
+is the remaining uncertainty in $Y$ once $X$ is known. The \emph{chain rule of
+entropy} follows, $H(X,Y) = H(X) + H(Y \mid X)$, and conditioning never increases
+uncertainty: $H(Y \mid X) \le H(Y)$, with equality iff $X \perp Y$. Decision
+trees choose splits that maximize the reduction in conditional entropy---the
+\emph{information gain}.
+
+\subsection{Cross-Entropy and Its Relation to Log-Loss}
+\label{sec:crossentropy}
+
+The \emph{cross-entropy} between a true distribution $p$ and a model $q$ is
+\[
+H(p, q) = -\sum_x p(x) \log q(x).
+\]
+It is the average number of bits needed to encode data from $p$ using a code
+optimized for $q$; it is minimized (equal to $H(p)$) exactly when $q = p$. This
+is \emph{the} classification loss. With one-hot labels, $p$ puts all mass on the
+true class $c$, so
+\[
+H(p, q) = -\log q(c),
+\]
+the negative log-probability the model assigns to the correct class---identical to
+the negative log-likelihood of Section~\ref{sec:mle}. Minimizing cross-entropy
+over a dataset is exactly maximum likelihood estimation. The ubiquitous
+``log-loss'' and ``softmax cross-entropy'' are this quantity.
+
+\begin{keyidea}
+Cross-entropy loss, negative log-likelihood, and log-loss are three names for the
+same thing. Training a classifier to minimize cross-entropy is maximum likelihood
+estimation in disguise.
+\end{keyidea}
+
+\subsection{KL Divergence}
+\label{sec:kl}
+
+The \emph{Kullback--Leibler divergence} measures how far a model $q$ is from a
+target $p$:
+\[
+\KL(p \,\|\, q) = \sum_x p(x) \log \frac{p(x)}{q(x)}
+= H(p, q) - H(p).
+\]
+It is the ``extra'' bits incurred by coding with $q$ instead of the true $p$. Two
+properties are essential. First, $\KL(p \,\|\, q) \ge 0$, with equality iff
+$p = q$ (Gibbs' inequality, a consequence of Jensen). Second, it is
+\emph{asymmetric}: $\KL(p \,\|\, q) \neq \KL(q \,\|\, p)$ in general, so it is a
+divergence, not a true distance (it violates symmetry and the triangle
+inequality).
+
+Because $H(p)$ does not depend on the model, minimizing cross-entropy $H(p,q)$
+and minimizing $\KL(p \,\|\, q)$ over $q$ are equivalent---another face of the
+same optimization. KL divergence is the regularizer in variational autoencoders,
+the objective in variational inference (via the evidence lower bound), and the
+constraint in trust-region and proximal policy methods in reinforcement learning.
+The direction matters in practice: minimizing $\KL(p \,\|\, q)$ (as in maximum
+likelihood) is ``mean-seeking'' and spreads $q$ to cover $p$, whereas minimizing
+$\KL(q \,\|\, p)$ (as in some variational methods) is ``mode-seeking'' and lets
+$q$ concentrate on a single mode.
+
+\subsection{Mutual Information}
+\label{sec:mutualinfo}
+
+The \emph{mutual information} between $X$ and $Y$ measures how much knowing one
+reduces uncertainty about the other:
+\[
+I(X; Y) = \sum_{x,y} p(x,y) \log \frac{p(x,y)}{p(x)p(y)}
+= \KL\big(p(x,y) \,\|\, p(x)p(y)\big).
+\]
+Equivalently $I(X; Y) = H(X) - H(X \mid Y) = H(Y) - H(Y \mid X)$. It is symmetric,
+nonnegative, and zero exactly when $X \perp Y$. Unlike correlation, mutual
+information captures \emph{arbitrary} (nonlinear) dependence, which makes it a
+principled feature-selection criterion, a diagnostic for representation learning,
+and the object maximized by the InfoMax and contrastive-learning objectives. Its
+identity as the KL divergence between the joint and the product of marginals ties
+this final section back to the divergence of the previous one, and closes the
+loop connecting information theory to the probabilistic and optimization
+foundations that precede it.
+
+\begin{remark}[The unifying thread]
+Throughout this chapter the same ideas kept reappearing under different names.
+Least squares is a projection (linear algebra), the MLE under Gaussian noise
+(statistics), and a convex optimization with PSD Hessian (calculus and convex
+analysis). Cross-entropy is a coding cost (information theory), a negative
+log-likelihood (statistics), and a convex classification loss (optimization).
+These are not coincidences: the foundations are deeply interconnected, and the
+models in the chapters ahead are built by combining them.
+\end{remark}

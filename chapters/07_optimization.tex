@@ -1,0 +1,919 @@
+\chapter{Optimization for Machine Learning}
+\label{ch:optimization}
+
+Almost every machine learning method, once you strip away the modeling story,
+reduces to the same imperative: find the parameters that make a numerical
+objective as small as possible. Fitting a linear regression, training a deep
+network, calibrating a probabilistic model, and even many clustering
+procedures are all instances of \emph{minimize this function of the
+parameters}. Optimization is therefore not one topic among many in a data
+science curriculum; it is the engine that turns a model on paper into a model
+that works. This chapter develops the optimization toolkit that a modern
+practitioner needs: the geometry of objectives, the algorithms that descend
+them, and the practical craft of making those algorithms behave.
+
+We begin by casting learning as optimization, then build up from the humble
+gradient step to momentum, adaptive, and second-order methods. We treat
+constrained problems and duality, the schedules that govern the learning rate
+over training, and the surprising structure of high-dimensional loss
+landscapes. We close with the stochastic approximation theory that explains
+\emph{why} stochastic gradient descent works, and a set of hard-won practical
+techniques for diagnosing and fixing optimization failures.
+
+\section{The Optimization View of Learning}
+\label{sec:opt-view}
+
+\subsection{Empirical Risk Minimization as Optimization}
+
+Suppose we have a hypothesis class parameterized by a vector
+$\theta \in \R^d$, a loss function $\ell(\theta; z)$ measuring how badly the
+model with parameters $\theta$ performs on a single example $z = (x, y)$, and a
+data distribution $\mathcal{D}$. What we truly care about is the
+\emph{population risk} (also called the expected or true risk),
+\begin{equation}
+  R(\theta) \;=\; \E_{z \sim \mathcal{D}}\!\left[\ell(\theta; z)\right],
+\end{equation}
+but we cannot evaluate it because $\mathcal{D}$ is unknown. Instead we are
+handed a finite sample $\{z_1, \dots, z_n\}$ and minimize the
+\emph{empirical risk},
+\begin{equation}
+  \widehat{R}(\theta)
+    \;=\; \frac{1}{n} \sum_{i=1}^{n} \ell(\theta; z_i).
+  \label{eq:erm}
+\end{equation}
+The learning problem, in its purest optimization form, is
+\begin{equation}
+  \theta^\star \;=\; \argmin_{\theta \in \R^d} \; \widehat{R}(\theta)
+    \;+\; \lambda\, \Omega(\theta),
+  \label{eq:reg-erm}
+\end{equation}
+where $\Omega$ is a regularizer (for example $\Omega(\theta) = \norm{\theta}_2^2$)
+and $\lambda \geq 0$ trades off fit against complexity.
+
+\begin{keyidea}
+Training a model \emph{is} solving an optimization problem. The choices you
+make about the objective (loss, regularizer) define \emph{what} good means; the
+choices you make about the optimizer (algorithm, learning rate, schedule)
+define \emph{how} you get there. Both matter, and they interact.
+\end{keyidea}
+
+There is a subtle but important distinction hiding here. Statistical learning
+theory (developed in the core machine learning theory chapters) tells us that
+driving $\widehat{R}$ to zero is not the
+goal --- we want small $R$, and overfitting the sample can raise $R$ even as
+$\widehat{R}$ falls. Optimization gives us the machinery to reduce
+$\widehat{R}$; it is the statistician's job to ensure that doing so is a good
+idea. In deep learning these two concerns famously blur together: the
+optimizer's implicit biases influence which of the many empirical-risk
+minimizers we land on, and hence generalization. We return to this theme when
+we discuss flat minima in Section~\ref{sec:landscape}.
+
+\subsection{Convex versus Nonconvex Objectives}
+
+The single most consequential property of an objective is whether it is convex.
+
+\begin{definition}[Convex function]
+A function $f : \R^d \to \R$ is \emph{convex} if for all
+$\theta_1, \theta_2 \in \R^d$ and all $t \in [0,1]$,
+\begin{equation}
+  f\!\left(t\theta_1 + (1-t)\theta_2\right)
+    \;\leq\; t\, f(\theta_1) + (1-t)\, f(\theta_2).
+\end{equation}
+If $f$ is twice differentiable, convexity is equivalent to the Hessian
+$\nabla^2 f(\theta)$ being positive semidefinite everywhere. The function is
+\emph{$\mu$-strongly convex} if $\nabla^2 f(\theta) \succeq \mu I$ for some
+$\mu > 0$, and \emph{$L$-smooth} if $\nabla^2 f(\theta) \preceq L I$, equivalently
+if $\nabla f$ is $L$-Lipschitz.
+\end{definition}
+
+Convexity is the property that makes optimization \emph{easy} in a precise
+sense: every local minimum is a global minimum, and first-order conditions
+($\nabla f(\theta) = 0$) are sufficient for optimality. Linear and logistic
+regression, support vector machines, and LASSO all have convex objectives, and
+for them we can speak of \emph{the} solution and give clean convergence
+guarantees.
+
+Neural networks are a different world. Their loss surfaces are wildly
+nonconvex: they possess enormous numbers of critical points, symmetries that
+create equivalent minima, and regions of near-flatness. For nonconvex problems
+we generally cannot certify global optimality, and the best we can hope from an
+algorithm is convergence to a stationary point, i.e., a point where
+$\norm{\nabla f(\theta)} \approx 0$. Remarkably, this pessimistic picture
+coexists with spectacular practical success --- much of the interest in
+Section~\ref{sec:landscape} is in understanding why.
+
+\begin{remark}
+Convexity is a property of the \emph{objective}, not of the model class per se.
+A linear model with squared loss is convex in its parameters; the same model
+with a nonconvex loss need not be. Reparameterization can also destroy
+convexity: least squares is convex in $\theta$ but a two-layer linear network
+$\theta = W_2 W_1$ representing the same function is nonconvex in
+$(W_1, W_2)$.
+\end{remark}
+
+\section{Gradient Descent}
+\label{sec:gd}
+
+\subsection{The Basic Iteration}
+
+Gradient descent is the workhorse. Starting from an initial point $\theta_0$,
+it repeatedly takes a step in the direction of steepest descent, the negative
+gradient:
+\begin{equation}
+  \theta_{t+1} \;=\; \theta_t \;-\; \eta\, \nabla f(\theta_t),
+  \label{eq:gd}
+\end{equation}
+where $\eta > 0$ is the \emph{learning rate} or step size. The intuition is
+first-order: near $\theta_t$, the linear approximation
+$f(\theta) \approx f(\theta_t) + \nabla f(\theta_t)\T (\theta - \theta_t)$
+decreases fastest along $-\nabla f(\theta_t)$, and for small enough $\eta$ the
+step genuinely reduces $f$.
+
+We can make ``small enough'' precise for smooth functions. If $f$ is
+$L$-smooth, the descent lemma gives
+\begin{equation}
+  f(\theta_{t+1})
+    \;\leq\; f(\theta_t)
+      - \eta\left(1 - \tfrac{L\eta}{2}\right)\norm{\nabla f(\theta_t)}^2 .
+  \label{eq:descent-lemma}
+\end{equation}
+Any $\eta < 2/L$ guarantees descent, and the classical choice $\eta = 1/L$
+maximizes the guaranteed decrease. This immediately tells us that the ``right''
+learning rate is tied to the curvature $L$ of the problem.
+
+\begin{theorem}[Convergence rates of gradient descent]
+Let $f$ be $L$-smooth and use $\eta = 1/L$.
+\begin{itemize}
+  \item If $f$ is convex with minimizer $\theta^\star$, then
+        $f(\theta_T) - f(\theta^\star) \leq \dfrac{L\norm{\theta_0 - \theta^\star}^2}{2T}$,
+        an $O(1/T)$ rate.
+  \item If $f$ is additionally $\mu$-strongly convex, then
+        $\norm{\theta_T - \theta^\star}^2 \leq \left(1 - \tfrac{\mu}{L}\right)^{T}\norm{\theta_0 - \theta^\star}^2$,
+        a \emph{linear} (geometric) rate.
+  \item If $f$ is merely smooth (nonconvex), then
+        $\min_{t < T}\norm{\nabla f(\theta_t)}^2 \leq \dfrac{2L\,(f(\theta_0) - f^\star)}{T}$,
+        so the gradient norm shrinks at rate $O(1/\sqrt{T})$.
+\end{itemize}
+\end{theorem}
+
+The strongly convex rate deserves attention. The factor $1 - \mu/L$ depends on
+the ratio $\kappa = L/\mu$, the \emph{condition number}. When $\kappa$ is small
+(near $1$), $1 - \mu/L$ is near zero and convergence is fast; when $\kappa$ is
+large the contraction per step is feeble and progress crawls. This is the
+central practical fact about first-order methods.
+
+\subsection{Batch, Mini-batch, and Stochastic Gradient Descent}
+
+Computing $\nabla \widehat{R}(\theta) = \frac{1}{n}\sum_i \nabla \ell(\theta; z_i)$
+exactly requires a full pass over all $n$ examples --- one gradient evaluation
+per example --- for a single parameter update. When $n$ is in the millions this
+is ruinously expensive. \emph{Stochastic gradient descent} (SGD) replaces the
+exact gradient with a cheap unbiased estimate computed from a single random
+example:
+\begin{equation}
+  \theta_{t+1} \;=\; \theta_t \;-\; \eta_t\, \nabla \ell(\theta_t; z_{i_t}),
+  \qquad i_t \sim \text{Uniform}\{1,\dots,n\}.
+  \label{eq:sgd}
+\end{equation}
+The key observation is that $\E_{i_t}[\nabla \ell(\theta_t; z_{i_t})] = \nabla \widehat{R}(\theta_t)$:
+each step is right \emph{on average}, but noisy. \emph{Mini-batch} SGD
+interpolates by averaging over a batch $B_t$ of $b$ examples,
+\begin{equation}
+  g_t \;=\; \frac{1}{b}\sum_{i \in B_t}\nabla \ell(\theta_t; z_i),
+  \qquad \theta_{t+1} = \theta_t - \eta_t\, g_t,
+\end{equation}
+which reduces the variance of the estimate by a factor of roughly $1/b$ while
+keeping the cost per step proportional to $b$.
+
+\begin{keyidea}
+Full-batch gradient descent takes accurate but expensive steps; pure SGD takes
+cheap but noisy steps. Mini-batch SGD is the pragmatic middle ground and the
+default for deep learning, because a moderate batch (32--8192, depending on
+hardware) exploits vectorized hardware efficiently while retaining enough
+gradient noise to help escape bad regions.
+\end{keyidea}
+
+There is more to the batch-size choice than compute. The gradient noise in SGD
+is not merely a nuisance to be tolerated; it acts as an implicit regularizer,
+biasing the iterates toward flatter regions of the landscape
+(Section~\ref{sec:landscape}). Very large batches reduce this noise and, in
+practice, often generalize slightly worse unless the learning rate is scaled up
+to compensate --- the origin of the ``linear scaling rule,'' which says to
+scale $\eta$ proportionally to $b$ when increasing batch size.
+
+\begin{example}[One epoch of SGD versus one step of GD]
+With $n = 10^6$ examples, one full-batch gradient step costs $10^6$ gradient
+evaluations and moves the parameters once. In the same compute budget, SGD with
+batch size $1$ performs $10^6$ updates. Even though each SGD step is noisy, the
+sheer number of updates typically drives the loss down far faster in
+wall-clock terms early in training. This asymmetry is why virtually all
+large-scale learning is stochastic.
+\end{example}
+
+\subsection{Learning Rate, Condition Number, and Ill-conditioning}
+
+To see why the learning rate is delicate, consider the quadratic
+$f(\theta) = \tfrac{1}{2}\theta\T A \theta$ with $A \succ 0$ symmetric having
+eigenvalues $0 < \mu = \lambda_{\min} \leq \dots \leq \lambda_{\max} = L$.
+Gradient descent gives $\theta_{t+1} = (I - \eta A)\theta_t$. In the
+eigenbasis, each coordinate $i$ evolves independently as
+$\theta_{t+1}^{(i)} = (1 - \eta\lambda_i)\,\theta_t^{(i)}$. Convergence in
+coordinate $i$ requires $\abs{1 - \eta\lambda_i} < 1$, i.e.
+$0 < \eta < 2/\lambda_i$. To keep the stiffest direction ($\lambda_{\max} = L$)
+stable we need $\eta < 2/L$; but then the softest direction ($\lambda_{\min} = \mu$)
+contracts only by the factor $1 - \eta\mu \geq 1 - 2\mu/L$, which is close to
+$1$ when $\kappa = L/\mu$ is large.
+
+The optimal step for the quadratic, $\eta^\star = 2/(\mu + L)$, yields a
+per-step contraction of $(\kappa - 1)/(\kappa + 1)$. Reaching accuracy
+$\epsilon$ therefore takes $O(\kappa \log(1/\epsilon))$ iterations.
+
+\begin{keyidea}
+Ill-conditioning --- a large ratio $\kappa = \lambda_{\max}/\lambda_{\min}$ of
+the Hessian --- is the fundamental enemy of gradient descent. Geometrically the
+level sets are stretched ellipsoids; the gradient points mostly across the long
+valley rather than down it, producing the characteristic zig-zag. A single
+scalar learning rate cannot be simultaneously right for the steep and shallow
+directions.
+\end{keyidea}
+
+This single fact motivates almost everything that follows. Momentum damps the
+zig-zag; adaptive methods give each coordinate its own effective step; and
+second-order methods rescale space by the inverse Hessian to make $\kappa = 1$.
+Preconditioning, batch normalization, and careful initialization can all be
+read as attempts to improve conditioning so that plain gradient steps work
+well.
+
+\section{Momentum Methods}
+\label{sec:momentum}
+
+\subsection{Classical (Heavy-Ball) Momentum}
+
+Momentum addresses the zig-zag by giving the iterate inertia. Rather than
+moving along the current gradient alone, we accumulate an exponentially
+weighted average of past gradients into a velocity vector $v_t$:
+\begin{align}
+  v_{t+1} &= \beta\, v_t + \nabla f(\theta_t), \\
+  \theta_{t+1} &= \theta_t - \eta\, v_{t+1},
+  \label{eq:momentum}
+\end{align}
+with momentum coefficient $\beta \in [0, 1)$, typically $0.9$. Polyak's
+``heavy-ball'' image is a ball rolling downhill: it builds speed along
+consistent directions (the floor of the valley, where successive gradients
+point the same way) and averages out the oscillating components (the steep
+walls, where gradients alternate sign). The effective learning rate along a
+persistent direction is amplified by roughly $1/(1-\beta)$; with $\beta = 0.9$
+that is a $10\times$ boost precisely where it helps.
+
+On the quadratic model, well-tuned heavy-ball momentum improves the iteration
+count from $O(\kappa)$ to $O(\sqrt{\kappa})$ --- a dramatic gain when $\kappa$
+is large. The optimal parameters are $\eta = (2/(\sqrt{L}+\sqrt{\mu}))^2$ and
+$\beta = ((\sqrt{\kappa}-1)/(\sqrt{\kappa}+1))^2$.
+
+\subsection{Nesterov Accelerated Gradient}
+
+Nesterov's accelerated gradient (NAG) makes a subtle but important change:
+evaluate the gradient not at the current point but at a \emph{look-ahead}
+point, where momentum is about to carry us:
+\begin{align}
+  v_{t+1} &= \beta\, v_t + \nabla f(\theta_t - \eta \beta\, v_t), \\
+  \theta_{t+1} &= \theta_t - \eta\, v_{t+1}.
+  \label{eq:nag}
+\end{align}
+Intuitively, the ball peeks ahead: if the look-ahead position has already
+overshot and the gradient there points back, NAG corrects \emph{before}
+committing to the step, rather than after. This anticipatory correction damps
+oscillations more effectively than classical momentum.
+
+For smooth convex functions, Nesterov's method attains the rate
+$f(\theta_T) - f(\theta^\star) = O(1/T^2)$, provably optimal among first-order
+methods that only access gradients (a lower bound due to Nemirovski and Yudin).
+This $O(1/T^2)$ versus the $O(1/T)$ of plain gradient descent is the meaning of
+the word \emph{acceleration}.
+
+\begin{remark}
+In deep learning practice the distinction between classical and Nesterov
+momentum is usually modest; both are vastly better than none. Frameworks
+implement a reformulated update that avoids the explicit look-ahead evaluation.
+The bigger point is that momentum of some kind is nearly always worth using,
+and ``SGD with momentum'' ($\beta \approx 0.9$) remains a strong, well-behaved
+baseline for training networks --- often generalizing better than adaptive
+methods for vision models.
+\end{remark}
+
+\section{Adaptive Gradient Methods}
+\label{sec:adaptive}
+
+Momentum still uses one global learning rate. Adaptive methods instead maintain
+a \emph{per-parameter} learning rate, scaling down the step for coordinates
+that have seen large or frequent gradients and up for those that have seen
+small or rare ones. This is a form of diagonal preconditioning that directly
+attacks ill-conditioning.
+
+\subsection{AdaGrad}
+
+AdaGrad accumulates the sum of squared gradients coordinate-wise and divides the
+step by its square root. With $g_t = \nabla f(\theta_t)$ (operations
+elementwise),
+\begin{align}
+  G_t &= G_{t-1} + g_t \odot g_t, \\
+  \theta_{t+1} &= \theta_t - \frac{\eta}{\sqrt{G_t} + \varepsilon}\odot g_t,
+  \label{eq:adagrad}
+\end{align}
+where $\varepsilon \approx 10^{-8}$ prevents division by zero. Coordinates with
+historically large gradients get small effective steps and vice versa. AdaGrad
+shines for sparse features (e.g., rare words in NLP), where a rarely-active
+coordinate retains a large step when it finally fires. Its weakness is that
+$G_t$ only ever grows, so the effective learning rate decays monotonically to
+zero and learning can stall prematurely on long runs.
+
+\subsection{RMSProp}
+
+RMSProp fixes AdaGrad's monotone decay by replacing the cumulative sum with an
+exponential moving average, which forgets the distant past:
+\begin{align}
+  s_t &= \rho\, s_{t-1} + (1-\rho)\, g_t \odot g_t, \\
+  \theta_{t+1} &= \theta_t - \frac{\eta}{\sqrt{s_t} + \varepsilon}\odot g_t,
+  \label{eq:rmsprop}
+\end{align}
+with decay $\rho \approx 0.9$--$0.99$. Now the denominator tracks a
+\emph{recent} estimate of the gradient's second moment, so the effective step
+size adapts to the current landscape rather than shrinking forever. RMSProp was
+one of the first methods that reliably trained recurrent networks.
+
+\subsection{Adam and Bias Correction}
+
+Adam (Adaptive Moment Estimation) combines momentum (a running mean of
+gradients, the first moment) with RMSProp-style scaling (a running mean of
+squared gradients, the second moment):
+\begin{align}
+  m_t &= \beta_1\, m_{t-1} + (1-\beta_1)\, g_t, \\
+  v_t &= \beta_2\, v_{t-1} + (1-\beta_2)\, g_t \odot g_t, \\
+  \widehat{m}_t &= \frac{m_t}{1 - \beta_1^{\,t}}, \qquad
+  \widehat{v}_t = \frac{v_t}{1 - \beta_2^{\,t}}, \\
+  \theta_{t+1} &= \theta_t - \eta\,\frac{\widehat{m}_t}{\sqrt{\widehat{v}_t} + \varepsilon}.
+  \label{eq:adam}
+\end{align}
+Typical defaults are $\beta_1 = 0.9$, $\beta_2 = 0.999$, $\varepsilon = 10^{-8}$.
+
+The hats denote \emph{bias correction}, which is easy to overlook but
+important. The moving averages $m_t$ and $v_t$ are initialized at zero, so
+early in training they are biased toward zero: after one step,
+$m_1 = (1-\beta_1) g_1$, which underestimates the true gradient by the factor
+$(1-\beta_1)$. Taking expectations under a stationary gradient shows
+$\E[m_t] = (1 - \beta_1^t)\,\E[g_t]$, so dividing by $1 - \beta_1^{\,t}$ exactly
+removes the bias. Without correction the first few steps would be tiny (a large
+denominator, small numerator), effectively a slow, uncontrolled warmup.
+
+\begin{keyidea}
+Adam is the default optimizer for training transformers, language models, and
+most modern deep networks. It is forgiving of learning-rate choice and
+insensitive to per-coordinate scale, which is why it ``just works.'' The price
+is that its implicit preconditioning can hurt generalization on some problems,
+and it uses extra memory ($m$ and $v$ are the same size as $\theta$).
+\end{keyidea}
+
+\subsection{AdamW and Decoupled Weight Decay}
+
+There is a longstanding confusion between $L^2$ regularization and weight
+decay. In plain SGD they are identical: adding $\tfrac{\lambda}{2}\norm{\theta}^2$
+to the loss contributes $\lambda\theta$ to the gradient, and the update
+$\theta \leftarrow \theta - \eta(g + \lambda\theta) = (1 - \eta\lambda)\theta - \eta g$
+is precisely a decay of the weights toward zero. But in Adam the regularization
+term $\lambda\theta$ enters $g_t$ and is then divided by $\sqrt{\widehat{v}_t}$,
+so parameters with large gradient history are decayed \emph{less} --- the
+opposite of what a uniform weight decay should do.
+
+AdamW decouples the two. It applies the adaptive update to the pure loss
+gradient and adds an \emph{explicit}, separate decay term:
+\begin{equation}
+  \theta_{t+1}
+    = \theta_t - \eta\,\frac{\widehat{m}_t}{\sqrt{\widehat{v}_t} + \varepsilon}
+      \;-\; \eta\,\lambda\,\theta_t.
+  \label{eq:adamw}
+\end{equation}
+Now every weight decays at the same rate $\eta\lambda$ regardless of its
+gradient statistics. Empirically this consistently improves generalization and
+makes the regularization strength decouple cleanly from the learning rate.
+AdamW is the standard optimizer for large language models and is what you
+should reach for when weight decay matters.
+
+\subsection{When to Use Adaptive Methods versus Plain SGD}
+
+\begin{keyidea}
+Rules of thumb, not laws: adaptive methods (Adam/AdamW) excel when gradients
+are sparse, ill-scaled across parameters, or when you want fast, robust
+convergence with little tuning --- transformers, NLP, GANs, reinforcement
+learning. Well-tuned SGD with momentum often generalizes \emph{better} on
+convolutional image classifiers and is the historical choice there. When in
+doubt for a new problem, start with AdamW; if you are squeezing out the last
+fraction of test accuracy on a vision task, try tuned SGD+momentum.
+\end{keyidea}
+
+The generalization gap between Adam and SGD is an active research topic. One
+explanation is that Adam's per-coordinate scaling changes the geometry in which
+the implicit regularization of stochastic gradients operates, steering it
+toward different (sometimes sharper) minima. This is not fully settled, and the
+practical guidance is empirical.
+
+\section{Second-Order Methods}
+\label{sec:second-order}
+
+First-order methods use only $\nabla f$. Second-order methods additionally use
+curvature --- the Hessian $H = \nabla^2 f$ --- to build a local quadratic model
+and jump to its minimizer.
+
+\subsection{Newton's Method and the Hessian}
+
+Newton's method minimizes the second-order Taylor model
+$f(\theta) \approx f(\theta_t) + g_t\T(\theta - \theta_t) + \tfrac{1}{2}(\theta - \theta_t)\T H_t (\theta - \theta_t)$
+exactly at each step, giving
+\begin{equation}
+  \theta_{t+1} \;=\; \theta_t \;-\; H_t^{-1} g_t.
+  \label{eq:newton}
+\end{equation}
+The inverse Hessian acts as a preconditioner that rescales space so that all
+directions have unit curvature. On a quadratic Newton reaches the minimum in a
+\emph{single} step, and near a strict minimum of a smooth function it converges
+\emph{quadratically}: the number of correct digits roughly doubles each
+iteration. It is also affine-invariant --- immune to the ill-conditioning that
+cripples gradient descent, since it effectively sets $\kappa = 1$.
+
+The catch is cost and robustness. Forming $H$ costs $O(d^2)$ storage and
+computing $H^{-1}g$ costs $O(d^3)$ per step; for a network with $d = 10^9$
+parameters this is unthinkable. Worse, far from a minimum $H$ may be indefinite
+(negative eigenvalues near saddle points), and $-H^{-1}g$ may point
+\emph{uphill}. Practical second-order methods therefore modify $H$ (e.g.
+$H + \tau I$, a trust-region or Levenberg--Marquardt damping) to keep it
+positive definite and control the step.
+
+\subsection{Quasi-Newton: BFGS and L-BFGS}
+
+Quasi-Newton methods get most of Newton's benefit without ever forming or
+inverting the Hessian. They build an approximation $B_t \approx H_t^{-1}$
+incrementally from observed changes in gradients, using the \emph{secant
+condition} $B_{t+1}(g_{t+1} - g_t) = \theta_{t+1} - \theta_t$. BFGS
+(Broyden--Fletcher--Goldfarb--Shanno) is the most successful update; it
+maintains a dense $d \times d$ matrix, costing $O(d^2)$ per step --- better than
+Newton but still infeasible for large $d$.
+
+\emph{Limited-memory} BFGS (L-BFGS) is the version that scales. Instead of
+storing the full matrix it keeps only the last $m$ (typically $5$--$20$) pairs
+of gradient and step differences and reconstructs the action of $B_t$ on a
+vector via a two-loop recursion in $O(md)$ time and memory. L-BFGS is the
+method of choice for smooth, deterministic, medium-scale problems: logistic
+regression, conditional random fields, and many convex objectives. It is less
+popular for deep networks because it assumes accurate gradients and does not
+tolerate the heavy noise of small mini-batches well.
+
+\subsection{Gauss--Newton and the Natural Gradient}
+
+For nonlinear least squares, $f(\theta) = \tfrac{1}{2}\sum_i r_i(\theta)^2$ with
+residuals $r_i$, the Hessian is
+$H = J\T J + \sum_i r_i \nabla^2 r_i$, where $J$ is the Jacobian of the
+residuals. The \emph{Gauss--Newton} method drops the second term (which
+involves the small residuals near a good fit) and uses $J\T J$, which is
+positive semidefinite by construction and needs only first derivatives:
+\begin{equation}
+  \theta_{t+1} = \theta_t - (J\T J)^{-1} J\T r.
+\end{equation}
+Adding damping $J\T J + \tau I$ gives the Levenberg--Marquardt algorithm, a
+staple of curve fitting and bundle adjustment.
+
+The \emph{natural gradient} (Amari) is the analogue for probabilistic models.
+When $\theta$ parameterizes a distribution, the ``right'' notion of distance
+between parameters is not Euclidean but the KL divergence, whose local metric is
+the Fisher information matrix $F$. Natural gradient descent preconditions by
+$F^{-1}$:
+\begin{equation}
+  \theta_{t+1} = \theta_t - \eta\, F^{-1}\nabla f(\theta_t),
+\end{equation}
+making the update invariant to reparameterization of the model. For many models
+$F$ coincides with the Gauss--Newton matrix. Because $F$ is as expensive as the
+Hessian, scalable variants (K-FAC and others) approximate it with block or
+Kronecker-factored structure; the natural gradient also underlies trust-region
+policy methods in reinforcement learning.
+
+\begin{keyidea}
+Second-order information gives beautiful convergence and immunity to
+ill-conditioning, but the $O(d^2)$--$O(d^3)$ cost, the need for accurate
+gradients, and indefiniteness at saddle points make full second-order methods
+impractical at deep-learning scale. The field instead uses cheap
+approximations to curvature: momentum and adaptive methods are, in effect,
+crude and inexpensive preconditioners.
+\end{keyidea}
+
+\section{Constrained Optimization and Duality}
+\label{sec:constrained}
+
+Many learning problems carry constraints: SVMs bound the margin slacks,
+probability parameters must be nonnegative and sum to one, and regularization
+can be posed as a constraint rather than a penalty. The general constrained
+problem is
+\begin{equation}
+  \min_{\theta}\; f(\theta) \quad
+  \text{s.t.}\quad g_i(\theta) \leq 0,\; i=1,\dots,m,\quad
+  h_j(\theta) = 0,\; j=1,\dots,p.
+  \label{eq:constrained}
+\end{equation}
+
+\subsection{Lagrange Multipliers and the KKT Conditions}
+
+We fold the constraints into the objective with multipliers, forming the
+\emph{Lagrangian}
+\begin{equation}
+  \mathcal{L}(\theta, \lambda, \nu)
+    = f(\theta) + \sum_{i=1}^{m}\lambda_i\, g_i(\theta)
+      + \sum_{j=1}^{p}\nu_j\, h_j(\theta),
+  \qquad \lambda_i \geq 0.
+\end{equation}
+For equality constraints alone, the classical result is that at a minimum the
+objective gradient is a linear combination of the constraint gradients,
+$\nabla f = -\sum_j \nu_j \nabla h_j$: you cannot decrease $f$ without leaving
+the feasible surface. The inequality generalization is the
+Karush--Kuhn--Tucker (KKT) conditions.
+
+\begin{theorem}[KKT necessary conditions]
+Under a constraint qualification, if $\theta^\star$ is a local minimum of
+\eqref{eq:constrained} then there exist multipliers
+$\lambda^\star \succeq 0$, $\nu^\star$ such that
+\begin{align}
+  \nabla f(\theta^\star) + \textstyle\sum_i \lambda_i^\star \nabla g_i(\theta^\star)
+    + \sum_j \nu_j^\star \nabla h_j(\theta^\star) &= 0
+    &&\text{(stationarity)},\\
+  g_i(\theta^\star) \leq 0,\quad h_j(\theta^\star) &= 0
+    &&\text{(primal feasibility)},\\
+  \lambda_i^\star &\geq 0 &&\text{(dual feasibility)},\\
+  \lambda_i^\star\, g_i(\theta^\star) &= 0 &&\text{(complementary slackness)}.
+\end{align}
+For convex problems the KKT conditions are also \emph{sufficient} for global
+optimality.
+\end{theorem}
+
+Complementary slackness is the conceptual heart: for each inequality, either
+the constraint is inactive ($g_i < 0$) and its multiplier is zero, or the
+constraint is active ($g_i = 0$) and the multiplier may be positive. In the SVM
+this is exactly the statement that only the support vectors --- the points on
+the margin --- have nonzero multipliers and determine the solution.
+
+\subsection{Duality: Weak and Strong}
+
+Every constrained problem (the \emph{primal}) has a companion \emph{dual}. The
+dual function is the infimum of the Lagrangian over the primal variables,
+\begin{equation}
+  d(\lambda, \nu) = \inf_{\theta} \mathcal{L}(\theta, \lambda, \nu),
+\end{equation}
+and the dual problem maximizes it subject to $\lambda \succeq 0$. The dual
+function is always concave (an infimum of affine functions of $(\lambda,\nu)$),
+regardless of whether the primal is convex --- a remarkable and useful fact.
+
+\begin{theorem}[Weak and strong duality]
+Let $p^\star$ be the optimal primal value and $d^\star$ the optimal dual value.
+\emph{Weak duality} always holds: $d^\star \leq p^\star$; the gap
+$p^\star - d^\star \geq 0$ is the \emph{duality gap}. \emph{Strong duality}
+($d^\star = p^\star$) holds under a constraint qualification --- for convex
+problems, Slater's condition (existence of a strictly feasible point)
+suffices.
+\end{theorem}
+
+Duality is not just theory. It gives certificates: any dual-feasible point
+provides a lower bound $d(\lambda,\nu) \leq p^\star$, so the duality gap
+measures how far a candidate is from optimal --- a rigorous stopping criterion.
+And it can transform a problem into a more tractable form: the SVM dual is a
+quadratic program in the $n$ example-multipliers, expressed entirely through
+inner products $x_i\T x_j$, which is precisely what makes the kernel trick
+possible.
+
+\subsection{Projected Gradient Descent}
+
+When the constraint set $\mathcal{C}$ is simple (a box, a ball, the probability
+simplex, a nonnegative orthant), a clean algorithm is to take an ordinary
+gradient step and then \emph{project} back onto $\mathcal{C}$:
+\begin{equation}
+  \theta_{t+1} = \Pi_{\mathcal{C}}\!\left(\theta_t - \eta\,\nabla f(\theta_t)\right),
+  \qquad
+  \Pi_{\mathcal{C}}(y) = \argmin_{\theta \in \mathcal{C}} \norm{\theta - y}^2.
+  \label{eq:pgd}
+\end{equation}
+For a convex $\mathcal{C}$ the projection is unique and the method enjoys the
+same convergence rates as unconstrained gradient descent. Projections onto a
+box or ball are trivial; projection onto the simplex has a well-known
+$O(d\log d)$ algorithm. When the projection is expensive but the constraint has
+a nice ``linear-minimization'' oracle, the Frank--Wolfe (conditional gradient)
+method offers a projection-free alternative. Proximal gradient methods
+generalize \eqref{eq:pgd} to nonsmooth penalties (e.g. the $\ell_1$ term in
+LASSO, whose proximal operator is soft-thresholding).
+
+\section{Learning-Rate Schedules}
+\label{sec:schedules}
+
+A constant learning rate is rarely optimal over a whole training run. Early on,
+large steps make rapid progress; later, smaller steps are needed to settle into
+a minimum without bouncing around due to gradient noise. Stochastic
+approximation theory (Section~\ref{sec:stochastic-approx}) formalizes this: the
+noise floor of SGD scales with $\eta$, so the learning rate must eventually
+shrink to converge. Schedules encode this shrinkage.
+
+\begin{itemize}
+  \item \textbf{Step decay.} Multiply $\eta$ by a factor $\gamma$ (e.g. $0.1$)
+        every $k$ epochs: $\eta_t = \eta_0\,\gamma^{\lfloor t/k \rfloor}$. Simple
+        and effective; the piecewise-constant plateaus followed by sharp drops
+        are the classic ImageNet training recipe.
+  \item \textbf{Exponential decay.} $\eta_t = \eta_0\, e^{-\alpha t}$, a smooth
+        analogue of step decay.
+  \item \textbf{Cosine annealing.} Decrease $\eta$ following a half cosine from
+        $\eta_0$ to a floor $\eta_{\min}$ over $T$ steps,
+        \begin{equation}
+          \eta_t = \eta_{\min} + \tfrac{1}{2}(\eta_0 - \eta_{\min})
+            \left(1 + \cos\frac{\pi t}{T}\right).
+        \end{equation}
+        The gentle start, steep middle, and gentle final decay work
+        remarkably well and are now a default for training deep networks.
+  \item \textbf{Warm restarts (SGDR).} Periodically reset $\eta$ back to
+        $\eta_0$ and run cosine annealing again, with the period optionally
+        growing each cycle. The restarts kick the iterate out of a basin and
+        can find better minima; snapshots taken at the end of each cycle form a
+        cheap ensemble.
+  \item \textbf{Linear warmup.} \emph{Increase} $\eta$ linearly from near zero
+        to $\eta_0$ over the first few hundred to few thousand steps. This
+        prevents the huge, destabilizing updates that adaptive optimizers can
+        produce early (when the second-moment estimate is unreliable) and is
+        essential for training transformers and for large-batch training.
+  \item \textbf{One-cycle.} Warm up to a high peak learning rate, then anneal
+        down to a value well below the initial one, often with momentum varied
+        inversely. The brief high-rate phase acts as a regularizer and can give
+        ``super-convergence'' --- training in far fewer epochs.
+\end{itemize}
+
+\begin{keyidea}
+A modern default recipe for deep networks: linear warmup for the first small
+fraction of training, then cosine annealing to a low floor, with AdamW as the
+optimizer. Warmup guards the unstable early phase; cosine decay gives the slow,
+noise-averaging final phase that stochastic approximation demands.
+\end{keyidea}
+
+\begin{example}[Why warmup for transformers]
+At initialization Adam's second-moment estimate $\widehat{v}_t$ is based on very
+few samples and can be tiny for some coordinates, making the step
+$\eta\,\widehat{m}_t/\sqrt{\widehat{v}_t}$ enormous there. A few such steps can
+blow the model into a bad region from which training never recovers (a loss
+spike or NaN). Ramping $\eta$ up from zero keeps early steps small until the
+statistics stabilize, which is why essentially every large language model
+trains with a warmup phase.
+\end{example}
+
+\section{The Loss Landscape}
+\label{sec:landscape}
+
+Why does gradient descent, a myopic local method, succeed on the ferociously
+nonconvex objectives of deep learning? The answer lies in the geometry of
+high-dimensional landscapes, which defies low-dimensional intuition.
+
+\subsection{Saddle Points versus Local Minima}
+
+At a critical point ($\nabla f = 0$), the Hessian's eigenvalues classify the
+geometry: all positive means a local minimum, all negative a local maximum, and
+mixed signs a \emph{saddle point} (down in some directions, up in others). In
+low dimensions we picture optimization as getting stuck in bad local minima. In
+high dimensions this picture is wrong.
+
+\begin{keyidea}
+In high dimensions, critical points are overwhelmingly \emph{saddle points}, not
+local minima. For a critical point to be a local minimum, \emph{all} $d$ Hessian
+eigenvalues must be positive; if each sign were roughly a coin flip, that
+probability is about $2^{-d}$ --- astronomically small for large $d$. Moreover,
+critical points with high loss tend to have many negative eigenvalues (easy to
+escape), while low-loss critical points tend to be genuine minima. The obstacle
+is not bad minima but saddle points.
+\end{keyidea}
+
+This reframes the difficulty. Saddle points slow first-order methods because the
+gradient vanishes and the iterate lingers on the plateau, but any direction of
+negative curvature offers an escape. Gradient noise in SGD helps: a random kick
+along a negative-curvature direction lets the iterate slide off the saddle,
+which pure gradient descent might approach along the stable manifold and stall
+near. This is one reason stochasticity is beneficial beyond mere efficiency.
+
+\subsection{Sharp versus Flat Minima and Generalization}
+
+Not all minima are equal for generalization. A \emph{sharp} minimum sits in a
+narrow, high-curvature basin; a \emph{flat} minimum sits in a wide, low-curvature
+one. The intuition, dating to Hochreiter and Schmidhuber, is that flat minima
+generalize better: because the training and test loss surfaces differ slightly,
+a small horizontal shift between them barely changes the loss at a flat minimum
+but can spike it at a sharp one. A flat minimum is also ``simpler'' in a minimum
+description length sense --- specifying the parameters to lower precision still
+lands in the low-loss region.
+
+\begin{keyidea}
+SGD has an implicit bias toward flat minima. The gradient noise, whose scale is
+governed by the ratio $\eta/b$ (learning rate over batch size), makes it hard
+for the iterate to stay in a narrow basin --- it gets shaken out --- but easy to
+settle in a wide one. This helps explain two robust empirical findings: large
+learning rates and small batches tend to improve generalization, and very large
+batches (which shrink the noise) can generalize worse unless $\eta$ is scaled up
+to restore the noise level.
+\end{keyidea}
+
+The sharp/flat story is intuitive but not the whole truth --- sharpness is
+sensitive to reparameterization, and one can construct sharp minima that
+generalize well. Still, the correlation is strong enough that it has inspired
+explicit methods: Sharpness-Aware Minimization (SAM) perturbs the weights
+adversarially before each gradient step so as to minimize the worst-case loss
+in a neighborhood, directly seeking flat regions, and reliably improves
+generalization.
+
+\section{Stochastic Approximation Theory}
+\label{sec:stochastic-approx}
+
+We now put SGD on a rigorous footing. SGD is an instance of \emph{stochastic
+approximation}, the study, going back to Robbins and Monro (1951), of finding a
+root of a function we can only observe through noise --- here, the root of
+$\nabla f$.
+
+\subsection{The Robbins--Monro Conditions}
+
+Consider the update $\theta_{t+1} = \theta_t - \eta_t\, \widehat{g}_t$ where
+$\E[\widehat{g}_t \mid \theta_t] = \nabla f(\theta_t)$ (unbiased) and the noise
+has bounded variance. Robbins and Monro identified exactly what the step-size
+sequence must satisfy for convergence:
+\begin{equation}
+  \sum_{t=1}^{\infty} \eta_t = \infty
+  \qquad\text{and}\qquad
+  \sum_{t=1}^{\infty} \eta_t^2 < \infty.
+  \label{eq:robbins-monro}
+\end{equation}
+
+\begin{keyidea}
+The two Robbins--Monro conditions have a clean interpretation. The first,
+$\sum \eta_t = \infty$, ensures the steps are large enough in aggregate to reach
+the minimum from any starting point --- the iterate can travel an unbounded
+distance. The second, $\sum \eta_t^2 < \infty$, ensures the steps shrink fast
+enough that the accumulated gradient \emph{noise} is finite, so the iterate
+eventually settles rather than rattling forever. A constant learning rate
+violates the second condition, which is why constant-$\eta$ SGD converges only
+to a noise ball around the minimum, not to the minimum itself.
+\end{keyidea}
+
+The canonical schedule satisfying both is $\eta_t = \eta_0 / t^{\alpha}$ with
+$1/2 < \alpha \leq 1$; the choice $\eta_t \propto 1/t$ is classical. In deep
+learning we usually do not run to $t = \infty$, so we accept the noise ball and
+control it with a decaying schedule (Section~\ref{sec:schedules}) that never
+fully reaches zero.
+
+\subsection{Convergence Rates of SGD}
+
+The rates depend on the assumptions, and it is worth stating them precisely.
+Assume unbiased gradients with variance bounded by $\sigma^2$.
+
+\begin{theorem}[SGD convergence]
+\leavevmode
+\begin{itemize}
+  \item \textbf{Convex, $L$-smooth}, with averaged iterate
+        $\bar\theta_T = \frac{1}{T}\sum_t \theta_t$ and step
+        $\eta_t \propto 1/\sqrt{t}$:
+        \[
+          \E\!\left[f(\bar\theta_T) - f(\theta^\star)\right] = O\!\left(\frac{1}{\sqrt{T}}\right).
+        \]
+  \item \textbf{$\mu$-strongly convex}, with step $\eta_t = 1/(\mu t)$:
+        \[
+          \E\!\left[f(\theta_T) - f(\theta^\star)\right] = O\!\left(\frac{\sigma^2}{\mu\,T}\right).
+        \]
+\end{itemize}
+\end{theorem}
+
+Two things stand out. First, these rates, $O(1/\sqrt{T})$ and $O(1/T)$, are
+\emph{slower} than the corresponding full-batch rates ($O(1/T)$ and linear).
+The gradient noise fundamentally limits the asymptotic rate: you pay for cheap
+steps with slower late-stage convergence. Second, and decisively, the SGD rate
+is \emph{independent of $n$}, the dataset size, whereas each full-batch step
+costs $O(n)$. Per unit of computation, SGD wins overwhelmingly at scale, which
+is why it dominates modern practice despite its slower per-iteration rate.
+
+\subsection{Variance Reduction: SVRG}
+
+Since the noise variance $\sigma^2$ caps the rate, can we reduce it without
+paying the full-batch cost? Variance-reduction methods do exactly this for the
+finite-sum objective \eqref{eq:erm}. Stochastic Variance Reduced Gradient (SVRG)
+periodically computes a full gradient $\widetilde{\mu} = \nabla \widehat{R}(\widetilde{\theta})$
+at a snapshot $\widetilde{\theta}$, then uses the control-variate update
+\begin{equation}
+  \theta_{t+1} = \theta_t - \eta\left(
+     \nabla \ell(\theta_t; z_{i_t})
+     - \nabla \ell(\widetilde{\theta}; z_{i_t})
+     + \widetilde{\mu}\right).
+  \label{eq:svrg}
+\end{equation}
+The bracketed estimator is still unbiased for $\nabla \widehat{R}(\theta_t)$, but
+its variance shrinks to zero as $\theta_t, \widetilde{\theta} \to \theta^\star$
+(both correction terms cancel). As a result SVRG attains a \emph{linear} rate on
+strongly convex finite sums, matching full-batch gradient descent at
+stochastic cost.
+
+\begin{remark}
+Variance-reduction methods (SVRG, SAG, SAGA) are theoretically elegant and
+excellent for convex finite-sum problems. They are, however, seldom used for
+deep networks: the snapshot gradient becomes stale as the highly nonconvex
+landscape shifts, the memory or recomputation cost is real, and --- crucially
+--- the very noise they remove is part of what helps deep networks generalize.
+This is a recurring lesson: what is optimal for convex optimization is not
+always what is best for training neural networks.
+\end{remark}
+
+\section{Practical Optimization}
+\label{sec:opt-practical}
+
+Theory tells you which algorithm converges; practice is about making training
+actually run. This final section collects techniques every practitioner needs.
+
+\subsection{Gradient Clipping}
+
+Deep networks, especially recurrent ones and transformers, occasionally produce
+enormous gradients --- from a rare batch, a numerical edge case, or a steep cliff
+in the landscape --- that would blow up the parameters in a single step.
+\emph{Gradient clipping} caps the update. Norm clipping rescales the whole
+gradient vector when its norm exceeds a threshold $c$:
+\begin{equation}
+  g \leftarrow g \cdot \min\!\left(1, \frac{c}{\norm{g}}\right),
+\end{equation}
+which preserves the direction while limiting the magnitude. Value clipping
+instead clamps each coordinate to $[-c, c]$. Norm clipping is preferred because
+it does not distort the gradient direction. Clipping is standard for training
+language models, where a threshold of $c = 1.0$ is a common default.
+
+\subsection{Gradient Accumulation}
+
+When a desired batch size does not fit in memory, gradient accumulation
+simulates it. Run the forward and backward pass on several micro-batches,
+\emph{sum} (or average) their gradients without updating, and apply a single
+optimizer step after $k$ micro-batches --- yielding the same update as a batch
+$k$ times larger, at the cost of more sequential compute. Remember to scale the
+loss by $1/k$ if averaging, and to place the optimizer step and gradient reset
+correctly. This is how large effective batch sizes are achieved on limited
+hardware.
+
+\subsection{Mixed Precision}
+
+Modern accelerators compute far faster in $16$-bit (FP16 or BF16) than in
+$32$-bit floating point, and use half the memory. \emph{Mixed-precision
+training} keeps a master copy of the weights in FP32, performs the forward and
+backward passes in $16$-bit, and updates the master weights in FP32. Because
+FP16 has a narrow dynamic range, small gradients can underflow to zero;
+\emph{loss scaling} multiplies the loss by a large factor before backprop
+(shifting gradients into the representable range) and divides it back out before
+the update. BF16, with the same exponent range as FP32, largely avoids the
+underflow problem and needs no loss scaling, which is why it is favored on
+hardware that supports it. The payoff is roughly a $2$--$3\times$ speedup with
+negligible accuracy loss.
+
+\subsection{Diagnosing Optimization Failures}
+
+\begin{keyidea}
+Most training failures are optimization problems in disguise, and the learning
+curve is your primary instrument. Read it before changing anything else.
+\end{keyidea}
+
+A short field guide to common symptoms:
+
+\begin{itemize}
+  \item \textbf{Loss is NaN or Inf.} Numerical overflow --- almost always too
+        high a learning rate, missing gradient clipping, mixed-precision
+        underflow/overflow, or a $\log(0)$ / division in the loss. Fix: lower
+        $\eta$, add warmup, add gradient clipping, check loss scaling, and
+        inspect for degenerate inputs.
+  \item \textbf{Loss diverges or oscillates upward.} Learning rate too high;
+        the step overshoots (recall $\eta < 2/L$). Reduce $\eta$ or add warmup.
+  \item \textbf{Loss plateaus immediately and stays flat.} Learning rate too
+        low, dead units (e.g. saturated activations, all-negative ReLU inputs),
+        vanishing gradients, or a bug where gradients are not flowing. Check
+        gradient norms per layer; if they are near zero, the problem is
+        upstream of the optimizer.
+  \item \textbf{Loss decreases painfully slowly.} Ill-conditioning, poor
+        initialization, missing normalization, or too small a learning rate.
+        Consider an adaptive optimizer, normalization layers, or a learning-rate
+        finder (sweep $\eta$ over a range and watch where the loss falls
+        fastest).
+  \item \textbf{Training loss falls but validation loss rises.} This is
+        overfitting, not an optimization failure --- add regularization, more
+        data, or early stopping. Distinguish it from an optimization issue by
+        checking that the \emph{training} loss is healthy.
+  \item \textbf{Loss spikes mid-training.} A bad batch or an unlucky large
+        gradient; gradient clipping and warmup mitigate this, and many large
+        runs simply skip or roll back on spikes.
+\end{itemize}
+
+The habit that separates smooth training from misery is instrumentation: log the
+training and validation loss, the gradient norm (globally and per layer), the
+learning rate actually in effect, and the update-to-weight ratio
+$\eta\norm{g}/\norm{\theta}$ (a healthy value is around $10^{-3}$). When
+something goes wrong, these numbers usually point straight at the cause.
+
+\begin{keyidea}
+Optimization for machine learning is a layered craft. Underneath sits the clean
+theory of convex optimization --- gradient descent, its rates, and the tyranny
+of the condition number. On top of it, deep learning adds nonconvexity,
+stochasticity, and scale, which invert some of the classical wisdom: noise
+becomes helpful, exact second-order methods become unaffordable, and the
+optimizer's implicit biases shape generalization. Master the fundamentals, then
+learn where and why the deep-learning regime departs from them.
+\end{keyidea}

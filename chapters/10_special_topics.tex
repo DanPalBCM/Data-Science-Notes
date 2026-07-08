@@ -1,0 +1,1157 @@
+\chapter{Special Topics in Machine Learning}
+\label{ch:special}
+
+The preceding chapters built a foundation: supervised and unsupervised
+learning, model selection, optimization, and evaluation on clean,
+balanced, independent-and-identically-distributed (i.i.d.) data. Real
+deployments rarely enjoy such comforts. Data arrive imbalanced, ordered
+in time, or streaming in a never-ending flow. Labels are scarce or
+absent, and an agent must \emph{act} rather than merely predict.
+Stakeholders demand explanations, guarantees of fairness, and honest
+statements of uncertainty. Models grow too large for a single machine,
+and the space of architectures and hyperparameters is too vast to
+search by hand.
+
+This chapter surveys the specialized techniques that address these
+realities. Each section is largely self-contained; treat the chapter as
+a reference map rather than a linear narrative. Throughout, we favor the
+minimal formalism needed to reason correctly, paired with the intuition
+that tells you \emph{when} a method applies.
+
+\section{Learning from Imbalanced Data}
+\label{sec:special-imbalance}
+
+In many high-stakes problems---fraud detection, disease screening,
+manufacturing defect detection, churn---the event of interest is rare.
+A dataset in which $99.9\%$ of transactions are legitimate is said to be
+\emph{class-imbalanced}. A classifier that predicts ``legitimate''
+always achieves $99.9\%$ accuracy while catching zero fraud. Accuracy is
+therefore a treacherous metric under imbalance, and standard training
+procedures, which minimize average loss, are biased toward the majority
+class.
+
+\begin{definition}[Imbalance ratio]
+For a binary problem with $n_{+}$ positive (minority) and $n_{-}$
+negative (majority) examples, the \emph{imbalance ratio} is
+$\rho = n_{-}/n_{+} \ge 1$. Mild imbalance has $\rho \lesssim 4$;
+extreme imbalance can reach $\rho > 1000$.
+\end{definition}
+
+Two orthogonal levers exist: change the \emph{data} (resampling) or
+change the \emph{learner} (cost-sensitive losses, thresholds). They can
+be combined.
+
+\subsection{Resampling the Training Set}
+
+The simplest interventions rebalance the class frequencies before
+training.
+
+\paragraph{Random undersampling.} Discard majority examples at random
+until the classes are balanced (or reach a target $\rho$). Fast and
+often surprisingly effective, but it throws away data and thus
+information. When the majority class is huge, the loss is tolerable;
+when data are scarce, it hurts.
+
+\paragraph{Random oversampling.} Duplicate minority examples. This
+avoids discarding data but risks overfitting: the model can memorize the
+replicated points. It also inflates training time.
+
+\paragraph{SMOTE.} \emph{Synthetic Minority Over-sampling Technique}
+generates new minority points by interpolation rather than duplication.
+For a minority point $\vect{x}_i$, choose one of its $k$ nearest
+minority neighbors $\vect{x}_{j}$ and create
+\begin{equation}
+\vect{x}_{\text{new}} = \vect{x}_i + \lambda\,(\vect{x}_j - \vect{x}_i),
+\qquad \lambda \sim \mathrm{Uniform}(0,1).
+\end{equation}
+The synthetic point lies on the segment joining two real minority
+points, populating the feature space between them and encouraging the
+classifier to carve a broader minority region.
+
+\begin{remark}
+SMOTE assumes the line between two minority neighbors is itself
+minority---reasonable for convex, contiguous class regions but dangerous
+near class boundaries or with categorical features. Variants address
+this: \emph{Borderline-SMOTE} synthesizes only near the decision
+boundary; \emph{SMOTE-NC} handles nominal and continuous features;
+\emph{SMOTE-Tomek} and \emph{SMOTE-ENN} clean the result by removing
+overlapping pairs.
+\end{remark}
+
+\paragraph{ADASYN.} \emph{Adaptive Synthetic Sampling} refines SMOTE by
+generating \emph{more} synthetic points for minority examples that are
+hard to learn---those surrounded by many majority neighbors. It computes
+a difficulty score
+\begin{equation}
+r_i = \frac{\#\{\text{majority among } k \text{ nearest neighbors of } \vect{x}_i\}}{k},
+\end{equation}
+normalizes $\hat r_i = r_i / \sum_j r_j$ into a distribution, and
+allocates the synthesis budget proportionally to $\hat r_i$. The effect
+is to focus synthetic mass on the frontier where the classifier
+struggles.
+
+\begin{keyidea}
+Resample \emph{only the training fold}. If you oversample before
+splitting, synthetic copies of a point can appear in both train and
+validation sets, leaking information and producing wildly optimistic
+scores. Inside cross-validation, resample \emph{inside} each fold.
+\end{keyidea}
+
+\subsection{Cost-Sensitive Learning and Class Weights}
+
+Rather than editing the data, reweight the loss so that minority errors
+cost more. For a weighted empirical risk
+\begin{equation}
+\hat R(\theta) = \frac{1}{n}\sum_{i=1}^{n} w_{y_i}\,\ell\big(f_\theta(\vect{x}_i), y_i\big),
+\end{equation}
+a common choice is $w_c \propto 1/n_c$ (inverse frequency), so each
+class contributes equally to the total loss. Most libraries expose this
+as \texttt{class\_weight="balanced"}. Cost-sensitive learning is
+mathematically equivalent to oversampling by the weight ratio, but
+cheaper and without duplicated points.
+
+\subsection{Focal Loss}
+
+In dense object detection and other extreme-imbalance settings, even the
+easy majority examples---each with small individual loss---dominate the
+gradient by sheer number. \emph{Focal loss} down-weights easy examples
+so the model concentrates on hard ones. Writing $p_t$ for the model's
+predicted probability of the \emph{true} class,
+\begin{equation}
+\mathrm{FL}(p_t) = -\,\alpha_t\,(1 - p_t)^{\gamma}\,\log p_t.
+\label{eq:focal}
+\end{equation}
+The modulating factor $(1-p_t)^{\gamma}$ shrinks toward zero for
+well-classified examples ($p_t \to 1$) and stays near one for
+misclassified ones ($p_t \to 0$). The focusing parameter $\gamma \ge 0$
+controls the strength ($\gamma = 0$ recovers weighted cross-entropy;
+$\gamma = 2$ is a typical default), while $\alpha_t$ is an optional
+per-class balancing weight.
+
+\begin{example}[Why focal loss helps]
+Suppose an easy negative has $p_t = 0.99$. With $\gamma = 2$ its loss
+weight is $(1 - 0.99)^2 = 10^{-4}$: it is nearly silenced. A hard
+positive with $p_t = 0.1$ keeps weight $(0.9)^2 = 0.81$. Among $10^4$
+easy negatives and a handful of hard positives, focal loss keeps the
+gradient signal pointed at the cases that matter.
+\end{example}
+
+\subsection{Threshold Moving}
+
+A probabilistic classifier outputs $\hat p(\vect{x}) = \Prob(y=1 \mid
+\vect{x})$; the default decision threshold $0.5$ is optimal only under
+equal costs and balanced priors. Under imbalance, \emph{tune the
+threshold} on validation data to maximize the operating metric you care
+about (F1, recall at fixed precision, expected cost). This is often the
+single highest-leverage fix, and it changes no model parameters. The
+Bayes-optimal threshold for false-positive cost $c_{\text{FP}}$ and
+false-negative cost $c_{\text{FN}}$ is
+\begin{equation}
+\tau^{*} = \frac{c_{\text{FP}}}{c_{\text{FP}} + c_{\text{FN}}}.
+\end{equation}
+
+\subsection{Evaluation Under Imbalance}
+
+Discard accuracy. Prefer:
+\begin{itemize}
+  \item \textbf{Precision, recall, and \(\text{F}_\beta\)}: the
+  precision--recall (PR) curve is more informative than ROC when
+  positives are rare, because ROC's false-positive rate has a huge
+  denominator that hides poor precision.
+  \item \textbf{Average precision (area under PR curve)}: a
+  threshold-free summary robust to imbalance.
+  \item \textbf{Balanced accuracy}: the mean of per-class recalls.
+  \item \textbf{Matthews correlation coefficient (MCC)}: a balanced
+  single number using all four confusion-matrix cells,
+  \begin{equation}
+  \mathrm{MCC} = \frac{TP\cdot TN - FP\cdot FN}{\sqrt{(TP{+}FP)(TP{+}FN)(TN{+}FP)(TN{+}FN)}}.
+  \end{equation}
+\end{itemize}
+
+\begin{remark}
+ROC-AUC can look excellent ($0.95+$) while precision is dismal, because
+the majority class inflates true negatives. Always report PR-based
+metrics alongside ROC under heavy imbalance.
+\end{remark}
+
+\section{Time Series Forecasting}
+\label{sec:timeseries}
+
+A \emph{time series} is a sequence $\{y_t\}_{t=1}^{T}$ indexed by time.
+The i.i.d.\ assumption fails outright: observations are ordered and
+autocorrelated. Forecasting asks for $\hat y_{T+h}$ ($h$ steps ahead)
+given the history. Time imposes discipline: we may only use the past to
+predict the future, both in modeling and in evaluation.
+
+\subsection{Stationarity}
+
+\begin{definition}[Weak stationarity]
+A series is \emph{weakly (covariance) stationary} if its mean
+$\E[y_t]=\mu$ is constant, its variance is finite and constant, and its
+autocovariance $\mathrm{Cov}(y_t, y_{t+k})$ depends only on the lag $k$,
+not on $t$.
+\end{definition}
+
+Classical models assume stationarity. Real series show \emph{trend}
+(long-run drift) and \emph{seasonality} (periodic patterns), both of
+which violate it. Two standard remedies:
+\begin{itemize}
+  \item \textbf{Differencing}: $\nabla y_t = y_t - y_{t-1}$ removes a
+  linear trend; seasonal differencing $\nabla_s y_t = y_t - y_{t-s}$
+  removes a period-$s$ cycle.
+  \item \textbf{Transformation}: a log or Box--Cox transform stabilizes
+  variance that grows with level.
+\end{itemize}
+The \emph{Augmented Dickey--Fuller (ADF)} and \emph{KPSS} tests check
+for a unit root (non-stationarity); they have opposite null hypotheses,
+so running both guards against a wrong conclusion.
+
+\subsection{ACF and PACF}
+
+The \emph{autocorrelation function} (ACF) at lag $k$ is
+\begin{equation}
+\rho_k = \frac{\mathrm{Cov}(y_t, y_{t-k})}{\Var(y_t)},
+\end{equation}
+the correlation of the series with a lagged copy of itself. The
+\emph{partial autocorrelation function} (PACF) at lag $k$ is the
+correlation between $y_t$ and $y_{t-k}$ after removing the linear effect
+of the intermediate lags $y_{t-1}, \dots, y_{t-k+1}$. Their decay
+patterns diagnose model orders:
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{lll}
+\toprule
+Process & ACF & PACF \\
+\midrule
+AR($p$)   & tails off (decays) & cuts off after lag $p$ \\
+MA($q$)   & cuts off after lag $q$ & tails off (decays) \\
+ARMA($p,q$) & tails off & tails off \\
+\bottomrule
+\end{tabular}
+\caption{Reading ACF/PACF plots to identify ARIMA orders.}
+\label{tab:acfpacf}
+\end{table}
+
+\subsection{ARIMA and SARIMA}
+
+An \textbf{ARIMA($p,d,q$)} model combines three ingredients: an
+autoregressive (AR) part of order $p$, $d$ orders of differencing, and a
+moving-average (MA) part of order $q$. Let $B$ be the backshift operator
+($By_t = y_{t-1}$). The model is
+\begin{equation}
+\underbrace{\Big(1 - \sum_{i=1}^{p}\phi_i B^{i}\Big)}_{\text{AR}(p)}
+\,(1-B)^{d}\, y_t
+= \underbrace{\Big(1 + \sum_{j=1}^{q}\theta_j B^{j}\Big)}_{\text{MA}(q)}\,\varepsilon_t,
+\end{equation}
+where $\varepsilon_t$ is white noise. Intuitively, AR terms regress the
+value on its own past, MA terms regress on past forecast errors, and $d$
+differences the series to stationarity.
+
+\textbf{SARIMA} adds a seasonal block,
+$\text{SARIMA}(p,d,q)(P,D,Q)_s$, applying analogous AR/MA/differencing
+operators at the seasonal lag $s$ (e.g., $s=12$ for monthly data with
+annual seasonality). Model order can be chosen by ACF/PACF inspection or
+automatically by minimizing AIC/BIC (as \texttt{auto.arima} and
+\texttt{pmdarima} do).
+
+\begin{example}[Airline passengers]
+The canonical monthly airline series has an upward trend and strong
+annual seasonality with variance growing over time. A standard recipe is
+a log transform (variance stabilization), then
+$\text{SARIMA}(0,1,1)(0,1,1)_{12}$: one regular difference for trend, one
+seasonal difference for the yearly cycle, and MA terms at both scales.
+\end{example}
+
+\subsection{Exponential Smoothing}
+
+Exponential smoothing forecasts as a weighted average of past
+observations with exponentially decaying weights. \emph{Simple
+exponential smoothing} for a level-only series is
+\begin{equation}
+\ell_t = \alpha\, y_t + (1-\alpha)\,\ell_{t-1},
+\qquad \hat y_{t+1} = \ell_t,
+\end{equation}
+with smoothing parameter $\alpha \in (0,1)$. \emph{Holt's method} adds a
+trend component, and \emph{Holt--Winters} adds seasonality (additive or
+multiplicative). The full \emph{ETS} (Error--Trend--Seasonal) family
+provides a principled, state-space formulation with automatic selection.
+These methods are fast, robust, and frequently competitive with far more
+complex models---a strong baseline you should never skip.
+
+\subsection{Prophet}
+
+\emph{Prophet} (from Meta) models a series as a decomposable additive
+structure,
+\begin{equation}
+y(t) = g(t) + s(t) + h(t) + \varepsilon_t,
+\end{equation}
+where $g(t)$ is a piecewise-linear or logistic trend with automatic
+changepoints, $s(t)$ is seasonality via Fourier series, and $h(t)$
+captures holidays and special events. It is robust to missing data and
+outliers, requires little tuning, and is well suited to business series
+with strong human-calendar effects. It is not a state-of-the-art
+point-forecaster on all data, but its interpretability and ease of use
+make it popular.
+
+\subsection{Sequence Models for Forecasting}
+
+Deep sequence models learn nonlinear temporal dependencies directly.
+\begin{itemize}
+  \item \textbf{RNN/LSTM/GRU}: recurrent networks carry a hidden state
+  across time steps; gated variants (LSTM, GRU) mitigate vanishing
+  gradients and capture longer memory. Well suited to multivariate
+  series and complex dynamics, at the cost of data hunger and tuning.
+  \item \textbf{Transformers}: self-attention (Chapter on deep learning)
+  models long-range dependencies without recurrence. Forecasting-specific
+  variants (Informer, Autoformer, Temporal Fusion Transformer, PatchTST)
+  address the quadratic cost and inject seasonality/covariate structure.
+\end{itemize}
+Deep models shine with many related series (global models trained across
+thousands of products) and rich covariates, but classical methods often
+win on single, short, or noisy series. Match model complexity to data
+volume.
+
+\begin{keyidea}
+Beware the ``deep learning always wins'' trap. On the M4/M5 forecasting
+competitions, simple statistical methods and their ensembles remained
+extremely strong; the winning entries were hybrids. Always benchmark a
+seasonal-naive baseline (\(\hat y_{t+h} = y_{t+h-s}\)) first.
+\end{keyidea}
+
+\subsection{Backtesting and Time-Series Cross-Validation}
+
+Random $k$-fold cross-validation is \emph{invalid} for time series: it
+trains on the future to predict the past, leaking information. Use
+schemes that respect temporal order:
+\begin{itemize}
+  \item \textbf{Rolling-origin / expanding-window}: train on
+  $[1,t]$, forecast $[t{+}1, t{+}h]$, then advance $t$ and repeat,
+  either growing the window (expanding) or keeping it fixed length
+  (sliding).
+  \item \textbf{Gap / purging}: leave a gap between train and test to
+  avoid leakage through engineered lag features.
+\end{itemize}
+This procedure, called \emph{backtesting}, mimics deployment: at each
+origin you know only the past. Report metrics like MAE, RMSE, MAPE, and
+the scale-free MASE (mean absolute scaled error, normalized by the
+naive forecast) averaged across origins.
+
+\subsection{Feature Engineering for Time}
+
+For tree- and regression-based forecasters, hand-crafted temporal
+features are decisive:
+\begin{itemize}
+  \item \textbf{Lags}: $y_{t-1}, y_{t-7}, y_{t-365}$ etc.
+  \item \textbf{Rolling statistics}: moving mean/std/min/max over
+  trailing windows (computed with a shift so they use only past data).
+  \item \textbf{Calendar features}: day-of-week, month, holiday flags,
+  encoded cyclically as $\sin(2\pi t/P)$ and $\cos(2\pi t/P)$ so that
+  December is adjacent to January.
+  \item \textbf{Exogenous regressors}: promotions, weather, prices.
+\end{itemize}
+The cardinal rule: every feature at time $t$ must be computable from
+information available at or before $t$.
+
+\section{Reinforcement Learning}
+\label{sec:rl}
+
+\emph{Reinforcement learning} (RL) studies an agent that learns to act
+by interacting with an environment, receiving rewards, and seeking to
+maximize cumulative reward. Unlike supervised learning there are no
+labeled correct actions; feedback is evaluative (how good was the action)
+rather than instructive (what the right action was), and often delayed.
+
+\subsection{Markov Decision Processes}
+
+\begin{definition}[Markov decision process]
+An MDP is a tuple $(\mathcal{S}, \mathcal{A}, P, R, \gamma)$:
+\begin{itemize}
+  \item $\mathcal{S}$: a set of \emph{states};
+  \item $\mathcal{A}$: a set of \emph{actions};
+  \item $P(s' \mid s, a)$: the \emph{transition} probability of reaching
+  $s'$ after taking $a$ in $s$;
+  \item $R(s,a)$: the expected \emph{reward} for that transition;
+  \item $\gamma \in [0,1)$: a \emph{discount factor} weighting future
+  rewards.
+\end{itemize}
+The defining \emph{Markov property} is that the future depends on the
+past only through the current state.
+\end{definition}
+
+The agent's behavior is a \emph{policy} $\pi(a \mid s)$, a distribution
+over actions given the state. The objective is to maximize the expected
+discounted \emph{return}
+\begin{equation}
+G_t = \sum_{k=0}^{\infty} \gamma^{k}\, R_{t+k+1}.
+\end{equation}
+The discount $\gamma$ both encodes preference for near-term reward and
+keeps the infinite sum finite. Small $\gamma$ makes the agent myopic;
+$\gamma \to 1$ makes it far-sighted.
+
+\subsection{Value Functions and Bellman Equations}
+
+Two value functions summarize how good states and actions are under a
+policy $\pi$:
+\begin{align}
+V^{\pi}(s) &= \E_{\pi}\!\left[ G_t \mid S_t = s \right], \\
+Q^{\pi}(s,a) &= \E_{\pi}\!\left[ G_t \mid S_t = s, A_t = a \right].
+\end{align}
+$V$ is the state value; $Q$ is the action value. They satisfy recursive
+\emph{Bellman expectation equations}:
+\begin{equation}
+V^{\pi}(s) = \sum_{a}\pi(a\mid s)\sum_{s'} P(s'\mid s,a)\Big[ R(s,a) + \gamma V^{\pi}(s')\Big].
+\end{equation}
+The \emph{optimal} value functions satisfy the \emph{Bellman optimality
+equations}:
+\begin{equation}
+Q^{*}(s,a) = \sum_{s'} P(s'\mid s,a)\Big[ R(s,a) + \gamma \max_{a'} Q^{*}(s',a')\Big].
+\label{eq:bellman-opt}
+\end{equation}
+Given $Q^{*}$, the optimal policy is greedy:
+$\pi^{*}(s) = \argmax_a Q^{*}(s,a)$.
+
+\subsection{Dynamic Programming}
+
+When the model $(P, R)$ is known and the state space is small, dynamic
+programming solves the MDP exactly.
+\begin{itemize}
+  \item \textbf{Policy iteration}: alternate \emph{policy evaluation}
+  (solve the Bellman expectation equations for $V^{\pi}$) with
+  \emph{policy improvement} (act greedily w.r.t.\ $V^{\pi}$). It
+  converges to $\pi^{*}$ in finitely many steps.
+  \item \textbf{Value iteration}: iterate the Bellman optimality update
+  \eqref{eq:bellman-opt} as an assignment until convergence, then read
+  off the greedy policy. This is a contraction mapping with factor
+  $\gamma$, so it converges geometrically.
+\end{itemize}
+
+\subsection{Model-Free Prediction: Monte Carlo and TD}
+
+Usually the model is unknown; the agent must learn from sampled
+experience.
+
+\paragraph{Monte Carlo.} Estimate $V^{\pi}(s)$ by averaging the actual
+returns observed after visiting $s$ across complete episodes. Unbiased
+but high variance, and it requires episodes to terminate.
+
+\paragraph{Temporal-difference (TD).} Update value estimates from a
+single step using a \emph{bootstrapped} target, without waiting for the
+episode to end. TD(0) is
+\begin{equation}
+V(S_t) \leftarrow V(S_t) + \alpha\,\underbrace{\big[R_{t+1} + \gamma V(S_{t+1}) - V(S_t)\big]}_{\text{TD error } \delta_t}.
+\end{equation}
+The TD error $\delta_t$ measures surprise---the gap between the observed
+one-step target and the current estimate. TD trades some bias for much
+lower variance and works online, step by step.
+
+\begin{remark}
+Monte Carlo and TD are endpoints of a spectrum. $n$-step methods and
+TD($\lambda$) with eligibility traces interpolate between them, blending
+the low variance of bootstrapping with the low bias of long rollouts.
+\end{remark}
+
+\subsection{Control: Q-learning and SARSA}
+
+To \emph{learn a policy}, we estimate action values $Q$ and act
+(near-)greedily.
+
+\paragraph{SARSA (on-policy).} Named for the tuple
+$(S_t, A_t, R_{t+1}, S_{t+1}, A_{t+1})$ it uses:
+\begin{equation}
+Q(S_t,A_t) \leftarrow Q(S_t,A_t) + \alpha\big[R_{t+1} + \gamma\,Q(S_{t+1}, A_{t+1}) - Q(S_t,A_t)\big].
+\end{equation}
+It evaluates the policy it actually follows, including its exploratory
+actions.
+
+\paragraph{Q-learning (off-policy).} Uses the greedy target regardless of
+the action actually taken:
+\begin{equation}
+Q(S_t,A_t) \leftarrow Q(S_t,A_t) + \alpha\big[R_{t+1} + \gamma \max_{a'} Q(S_{t+1}, a') - Q(S_t,A_t)\big].
+\end{equation}
+It learns about the optimal (greedy) policy while behaving
+exploratorily.
+
+\begin{example}[The cliff-walking difference]
+On the classic cliff-walk gridworld, Q-learning learns the optimal but
+risky path along the cliff edge, occasionally falling during
+exploration. SARSA, because it accounts for the exploratory action's
+risk, learns a safer path farther from the edge---earning higher reward
+\emph{during learning} even though its target policy is slightly
+suboptimal. On-policy vs.\ off-policy is a real behavioral difference,
+not a technicality.
+\end{example}
+
+\subsection{Function Approximation and DQN}
+
+Tabular methods store one entry per state (or state--action), infeasible
+for large or continuous $\mathcal{S}$. \emph{Function approximation}
+replaces the table with a parametric $Q_\theta(s,a)$---linear or, in
+\emph{Deep Q-Networks} (DQN), a neural network. DQN made this stable with
+two key tricks:
+\begin{itemize}
+  \item \textbf{Experience replay}: store transitions in a buffer and
+  train on random minibatches, breaking the temporal correlation that
+  destabilizes online updates.
+  \item \textbf{Target network}: compute the bootstrap target with a
+  slowly updated copy $\theta^{-}$ of the parameters, so the target does
+  not chase a moving prediction.
+\end{itemize}
+The loss minimized is
+\begin{equation}
+L(\theta) = \E_{(s,a,r,s')\sim \mathcal{D}}\Big[\big(r + \gamma \max_{a'} Q_{\theta^{-}}(s',a') - Q_\theta(s,a)\big)^{2}\Big].
+\end{equation}
+Extensions---Double DQN (reduces overestimation), Dueling DQN (separates
+state value and advantage), and Prioritized Replay---improve stability and
+sample efficiency.
+
+\subsection{Policy Gradient Methods}
+
+Value-based methods struggle with continuous actions and stochastic
+optimal policies. \emph{Policy gradient} methods parameterize the policy
+$\pi_\theta(a \mid s)$ directly and ascend the expected return
+$J(\theta) = \E_{\pi_\theta}[G_0]$. The \emph{policy gradient theorem}
+gives
+\begin{equation}
+\nabla_\theta J(\theta) = \E_{\pi_\theta}\!\Big[\nabla_\theta \log \pi_\theta(a\mid s)\, Q^{\pi_\theta}(s,a)\Big].
+\end{equation}
+
+\paragraph{REINFORCE.} The simplest estimator replaces $Q$ with the
+sampled return $G_t$ and, to reduce variance, subtracts a
+state-dependent \emph{baseline} $b(s)$ (often $\hat V(s)$):
+\begin{equation}
+\nabla_\theta J \approx \sum_t \nabla_\theta \log \pi_\theta(A_t \mid S_t)\,\big(G_t - b(S_t)\big).
+\end{equation}
+Intuitively, increase the log-probability of actions that led to
+better-than-baseline returns and decrease it for worse ones.
+
+\paragraph{Actor--critic.} Combine the two paradigms: an \emph{actor}
+$\pi_\theta$ chooses actions, while a \emph{critic} $V_\phi$ (or
+$Q_\phi$) estimates value and supplies a low-variance signal---typically
+the \emph{advantage} $A(s,a) = Q(s,a) - V(s)$, estimated online via the
+TD error. This yields lower variance than REINFORCE and can learn
+without waiting for episode ends.
+
+\paragraph{PPO (briefly).} \emph{Proximal Policy Optimization} is the
+workhorse of modern applied RL (including RLHF for language models). It
+maximizes a \emph{clipped surrogate objective} that limits how far the
+new policy can move from the old one in a single update, using the
+probability ratio $r_t(\theta) = \pi_\theta(a_t\mid s_t) /
+\pi_{\theta_{\text{old}}}(a_t\mid s_t)$:
+\begin{equation}
+L^{\text{CLIP}}(\theta) = \E_t\Big[\min\big(r_t(\theta)\hat A_t,\;
+\mathrm{clip}(r_t(\theta), 1-\epsilon, 1+\epsilon)\,\hat A_t\big)\Big].
+\end{equation}
+The clip removes the incentive to take excessively large, destabilizing
+steps, giving PPO its reputation for robustness with little tuning.
+
+\subsection{Exploration versus Exploitation}
+
+The agent must \emph{exploit} known good actions yet \emph{explore} to
+discover potentially better ones. Common strategies: $\epsilon$-greedy
+(act greedily with probability $1-\epsilon$, randomly otherwise),
+softmax/Boltzmann action selection, optimistic initialization, and
+uncertainty-driven or intrinsic-motivation bonuses. Too little
+exploration converges prematurely to a suboptimal policy; too much wastes
+reward. This same tension recurs, in cleaner form, in the bandit setting
+below.
+
+\section{Online and Streaming Learning}
+\label{sec:online}
+
+Batch learning assumes a fixed dataset. \emph{Online learning} processes
+examples one at a time, updating the model on the fly---essential when
+data arrive as an unbounded stream, when the dataset is too large to
+store, or when the environment changes over time.
+
+\subsection{Online Gradient Descent and Regret}
+
+In online convex optimization, at each round $t$ the learner picks
+parameters $\theta_t$, then suffers loss $\ell_t(\theta_t)$ chosen
+(possibly adversarially) afterward. \emph{Online gradient descent}
+updates
+\begin{equation}
+\theta_{t+1} = \theta_t - \eta_t\, \nabla \ell_t(\theta_t).
+\end{equation}
+Performance is measured by \emph{regret}: the gap between cumulative loss
+and that of the best fixed parameter in hindsight,
+\begin{equation}
+\mathrm{Regret}_T = \sum_{t=1}^{T} \ell_t(\theta_t) - \min_{\theta}\sum_{t=1}^{T}\ell_t(\theta).
+\end{equation}
+For convex losses with a decaying step size, OGD achieves
+$\mathrm{Regret}_T = O(\sqrt{T})$, so the \emph{average} regret vanishes:
+the online learner does asymptotically as well as the best hindsight
+model. Sublinear regret is the online analogue of a generalization
+guarantee.
+
+\subsection{Concept Drift}
+
+In streams, the data distribution can change---\emph{concept drift}.
+Drift may be \emph{sudden} (a regime change), \emph{gradual},
+\emph{incremental}, or \emph{recurring} (seasonal). A model that assumes
+stationarity silently degrades. Responses:
+\begin{itemize}
+  \item \textbf{Windowing}: train on a sliding window of recent data;
+  ADWIN adapts the window size to detected change.
+  \item \textbf{Forgetting}: exponentially decay the weight of old
+  examples.
+  \item \textbf{Drift detectors}: DDM, EDDM, and Page--Hinkley monitor
+  the error stream and trigger retraining on a detected shift.
+  \item \textbf{Ensembles}: maintain a pool of models, adding and
+  retiring members as concepts change.
+\end{itemize}
+
+\subsection{Multi-Armed Bandits}
+
+A \emph{multi-armed bandit} is a simplified RL problem with a single
+state: at each round, pull one of $K$ arms and observe its stochastic
+reward. The goal is to maximize cumulative reward, i.e.\ minimize regret
+against always pulling the best arm. Bandits crystallize the
+exploration--exploitation dilemma and underpin A/B testing, ad
+selection, and recommendation.
+
+\paragraph{$\epsilon$-greedy.} Pull the empirically best arm with
+probability $1-\epsilon$; otherwise pull a random arm. Simple but
+explores indiscriminately and never stops.
+
+\paragraph{Upper Confidence Bound (UCB).} Act optimistically under
+uncertainty: pull the arm maximizing
+\begin{equation}
+\mathrm{UCB}_i(t) = \hat\mu_i + \sqrt{\frac{2\ln t}{n_i}},
+\end{equation}
+where $\hat\mu_i$ is the estimated mean and $n_i$ the number of pulls of
+arm $i$. The bonus term shrinks as an arm is tried, so rarely pulled arms
+are explored. UCB achieves logarithmic regret $O(\ln T)$.
+
+\paragraph{Thompson sampling.} A Bayesian strategy: maintain a posterior
+over each arm's reward, sample a mean from each posterior, and pull the
+arm with the largest sample. For Bernoulli rewards with a Beta prior, the
+posterior stays Beta and updating is trivial. Thompson sampling is simple,
+matches or beats UCB empirically, and also achieves near-optimal regret.
+
+\begin{remark}
+\emph{Contextual bandits} add side information (a feature vector) at each
+round, bridging bandits and full RL. LinUCB and contextual Thompson
+sampling are standard; they power modern recommendation and news-feed
+systems.
+\end{remark}
+
+\section{Multi-Task and Transfer Learning}
+\label{sec:transfer}
+
+Learning each task from scratch is wasteful when tasks share structure.
+\emph{Transfer learning} reuses knowledge from a source task/domain to
+improve a target; \emph{multi-task learning} trains one model on several
+tasks jointly.
+
+\subsection{Shared Representations and Multi-Task Learning}
+
+Multi-task learning couples tasks through a shared representation---for
+instance, a shared network trunk with task-specific heads. The shared
+loss is a weighted sum $\sum_k w_k L_k$. Benefits: the shared trunk acts
+as a regularizer, tasks provide auxiliary signal for one another, and one
+model serves many purposes. Challenges: \emph{negative transfer} (a
+conflicting task hurts others) and loss balancing across tasks with
+different scales (uncertainty weighting and GradNorm address this).
+
+\subsection{Fine-Tuning}
+
+The dominant modern paradigm: \emph{pre-train} a large model on abundant
+data, then \emph{fine-tune} on the smaller target task. Options range from
+\emph{feature extraction} (freeze the backbone, train only a new head) to
+\emph{full fine-tuning} (update all weights). Between them,
+\emph{parameter-efficient fine-tuning} (PEFT)---adapters, LoRA, prefix
+tuning---updates a tiny fraction of parameters, drastically cutting memory
+and enabling many task-specific variants of one base model.
+
+\begin{keyidea}
+Use a smaller learning rate when fine-tuning than when training from
+scratch, and consider discriminative rates (lower for early layers). The
+pre-trained features are valuable; large updates can catastrophically
+overwrite them.
+\end{keyidea}
+
+\subsection{Domain Adaptation}
+
+\emph{Domain adaptation} handles a shift between source and target
+\emph{distributions} for the same task (e.g., train on synthetic images,
+deploy on real ones). Under \emph{covariate shift}, $P(\vect{x})$ changes
+but $P(y \mid \vect{x})$ is stable; importance reweighting by
+$P_{\text{target}}(\vect{x})/P_{\text{source}}(\vect{x})$ can correct it.
+Deep methods learn \emph{domain-invariant} features by minimizing a
+divergence between domains (e.g., via a domain-adversarial discriminator,
+as in DANN, or by matching feature statistics).
+
+\subsection{Few-Shot Learning}
+
+\emph{Few-shot} learning targets tasks with only a handful of labeled
+examples per class. Two families:
+\begin{itemize}
+  \item \textbf{Metric-based}: learn an embedding where classification is
+  nearest-neighbor; e.g.\ prototypical networks classify a query by the
+  nearest class \emph{prototype} (mean of support embeddings).
+  \item \textbf{Optimization-based (meta-learning)}: learn an
+  initialization that adapts quickly. MAML seeks parameters from which a
+  few gradient steps on a new task yield good performance.
+\end{itemize}
+Large pre-trained models add a third route: \emph{in-context learning},
+where examples are supplied in the prompt and no weights change at all.
+
+\section{Federated Learning}
+\label{sec:federated}
+
+\emph{Federated learning} (FL) trains a shared model across many
+decentralized clients (phones, hospitals) \emph{without} centralizing
+their raw data. The motivation is privacy, regulatory compliance, and
+bandwidth: data never leaves the device; only model updates are shared.
+
+\subsection{FedAvg}
+
+The canonical algorithm, \emph{Federated Averaging}, iterates:
+\begin{enumerate}
+  \item The server broadcasts the current global model $\theta^{t}$ to a
+  sampled subset of clients.
+  \item Each client $k$ runs several local SGD epochs on its own data,
+  producing $\theta_k^{t+1}$.
+  \item The server aggregates a weighted average,
+  \begin{equation}
+  \theta^{t+1} = \sum_{k} \frac{n_k}{n}\, \theta_k^{t+1},
+  \end{equation}
+  where $n_k$ is client $k$'s dataset size.
+\end{enumerate}
+Multiple local steps per communication round dramatically reduce
+communication compared with sending gradients every step.
+
+\subsection{Challenges}
+
+\begin{itemize}
+  \item \textbf{Non-IID data}: clients' data distributions differ (your
+  phone's photos are not the average user's). Local updates drift toward
+  local optima, and their average can be poor---\emph{client drift}.
+  FedProx (a proximal term keeping local models near the global one) and
+  SCAFFOLD (control variates) mitigate it.
+  \item \textbf{Communication}: rounds are expensive over cellular links;
+  update compression, quantization, and sparsification help.
+  \item \textbf{Systems heterogeneity}: clients differ in compute,
+  availability, and reliability; \emph{stragglers} slow synchronous
+  rounds.
+  \item \textbf{Privacy}: model updates can still leak information;
+  \emph{differential privacy} and \emph{secure aggregation} add
+  formal/cryptographic protection.
+\end{itemize}
+
+\section{Explainability and Interpretability}
+\label{sec:xai}
+
+As models enter consequential decisions, understanding \emph{why} they
+predict what they do becomes essential---for debugging, trust,
+regulatory compliance, and scientific insight. Two orthogonal axes
+organize the field.
+
+\begin{definition}[Axes of interpretability]
+\emph{Intrinsic vs.\ post-hoc}: is the model transparent by construction
+(linear models, shallow trees, rule lists) or explained after the fact
+by a separate procedure? \emph{Global vs.\ local}: does the explanation
+describe the whole model's behavior, or a single prediction?
+\end{definition}
+
+\subsection{Feature Importance and Permutation Importance}
+
+Tree ensembles offer built-in importances (e.g., total impurity
+reduction), but these are biased toward high-cardinality features and can
+mislead. \emph{Permutation importance} is model-agnostic and more
+trustworthy: measure the drop in validation performance when a single
+feature's values are randomly shuffled, breaking its relationship with
+the target.
+\begin{equation}
+\mathrm{Imp}(j) = \text{score}(\text{original}) - \E\big[\text{score}(\text{feature } j \text{ permuted})\big].
+\end{equation}
+A large drop means the model relies on that feature. Caveat: correlated
+features share credit and can each appear unimportant.
+
+\subsection{Partial Dependence}
+
+A \emph{partial dependence plot} (PDP) shows the average predicted
+response as one (or two) features vary, marginalizing over the others:
+\begin{equation}
+\mathrm{PD}_j(v) = \E_{\vect{x}_{-j}}\big[\,f(x_j = v,\ \vect{x}_{-j})\,\big].
+\end{equation}
+It reveals the \emph{shape} of a feature's effect---linear, monotone,
+threshold-like. Individual Conditional Expectation (ICE) curves show one
+line per instance, exposing heterogeneity that the PDP average hides. PDPs
+assume feature independence and can extrapolate into unrealistic regions.
+
+\subsection{SHAP and Shapley Values}
+
+\emph{SHAP} (SHapley Additive exPlanations) grounds local feature
+attribution in cooperative game theory. Treat each feature as a
+``player'' and the prediction as the ``payout''; the \emph{Shapley
+value} $\phi_j$ fairly distributes the payout by averaging a feature's
+marginal contribution over all orderings of feature inclusion:
+\begin{equation}
+\phi_j = \sum_{S \subseteq F \setminus \{j\}}
+\frac{|S|!\,(|F| - |S| - 1)!}{|F|!}\,
+\big[f(S \cup \{j\}) - f(S)\big].
+\end{equation}
+Shapley values are the \emph{unique} attribution satisfying efficiency
+(contributions sum to the prediction minus the baseline), symmetry,
+dummy, and additivity. Exact computation is exponential; practical
+estimators include KernelSHAP (model-agnostic sampling) and TreeSHAP
+(exact and fast for tree ensembles). SHAP provides both local
+explanations and, aggregated, global importance.
+
+\subsection{LIME}
+
+\emph{LIME} (Local Interpretable Model-agnostic Explanations) explains a
+single prediction by fitting a simple, interpretable surrogate (usually
+sparse linear) to the black box in the \emph{local neighborhood} of the
+instance. It perturbs the input, weights the perturbations by proximity,
+and fits the surrogate to the black box's outputs. Fast and intuitive,
+but sensitive to the neighborhood definition and less theoretically
+grounded than SHAP.
+
+\subsection{Saliency, Attention, and Counterfactuals}
+
+\emph{Saliency maps} use gradients of the output w.r.t.\ inputs to
+highlight influential pixels/tokens; refinements (Integrated Gradients,
+SmoothGrad, Grad-CAM) reduce noise. \emph{Attention weights} are often
+displayed as explanations, but with a serious caveat:
+
+\begin{remark}
+Attention is \emph{not} reliably explanation. Studies show attention
+weights can be substantially altered without changing predictions, and
+different attention patterns can yield identical outputs. Treat attention
+maps as suggestive, not authoritative, evidence of what a model uses.
+\end{remark}
+
+\emph{Counterfactual explanations} answer ``what minimal change to the
+input would flip the decision?''---e.g., ``income \$5{,}000 higher would
+have approved the loan.'' They are actionable and intuitive for
+end-users, and connect directly to recourse and fairness.
+
+\section{Fairness and Bias}
+\label{sec:fairness}
+
+Machine learning can perpetuate or amplify social bias. \emph{Fairness}
+in ML asks whether a model's decisions are equitable across individuals
+and groups; it is as much a normative and legal question as a technical
+one.
+
+\subsection{Sources of Bias}
+
+Bias enters at every stage: \emph{historical bias} (the world, and thus
+the data, is already unequal), \emph{representation bias} (some groups
+under-sampled), \emph{measurement bias} (proxy labels differ in quality
+across groups---e.g., ``arrested'' as a proxy for ``committed a crime''),
+\emph{aggregation bias} (one model forced on heterogeneous groups), and
+\emph{deployment/feedback bias} (predictions reshape the world they later
+learn from). Removing the protected attribute does not remove bias, since
+it is encoded in correlated proxies (``fairness through unawareness''
+fails).
+
+\subsection{Group vs.\ Individual Fairness}
+
+\emph{Group fairness} requires parity of some statistic across protected
+groups $A$. \emph{Individual fairness} demands that ``similar individuals
+be treated similarly,'' formalized as a Lipschitz condition on the
+prediction map w.r.t.\ a task-appropriate similarity metric---whose
+choice is itself contested.
+
+\subsection{Group Fairness Metrics}
+
+Let $\hat Y$ be the prediction, $Y$ the label, $A$ the protected
+attribute.
+\begin{itemize}
+  \item \textbf{Demographic parity}: $\Prob(\hat Y = 1 \mid A = a)$ equal
+  across groups. Ignores the true label; can force unjustified quotas.
+  \item \textbf{Equalized odds}: $\Prob(\hat Y = 1 \mid Y = y, A = a)$
+  equal across groups for $y \in \{0,1\}$---equal true-positive and
+  false-positive rates. \emph{Equal opportunity} relaxes this to the
+  true-positive rate only.
+  \item \textbf{Calibration}: among those assigned score $s$, the
+  fraction that are truly positive is the same across groups.
+\end{itemize}
+
+\subsection{Impossibility Results}
+
+\begin{theorem}[Fairness impossibility, informal]
+If base rates differ across groups ($\Prob(Y=1\mid A=a)$ not equal) and
+the classifier is imperfect, then calibration, equal false-positive
+rates, and equal false-negative rates cannot all hold simultaneously.
+\end{theorem}
+This is not a limitation of any algorithm but a mathematical fact
+(central to the COMPAS recidivism debate). One must \emph{choose} which
+fairness criterion matters for the context; you cannot satisfy them all.
+
+\subsection{Mitigation}
+
+Interventions attach at three stages:
+\begin{itemize}
+  \item \textbf{Pre-processing}: reweight, resample, or transform the
+  data to remove bias before training (e.g., learning fair
+  representations, disparate-impact removal).
+  \item \textbf{In-processing}: add a fairness constraint or penalty to
+  the training objective (e.g., adversarial debiasing that prevents a
+  discriminator from recovering $A$ from the representation).
+  \item \textbf{Post-processing}: adjust decision thresholds per group to
+  meet a fairness criterion after training.
+\end{itemize}
+There is an inherent \emph{fairness--accuracy} tension, and metric choice
+must be made with domain experts and affected stakeholders, not by the
+data scientist alone.
+
+\section{Uncertainty Estimation}
+\label{sec:uncertainty}
+
+A prediction without a measure of confidence is dangerous in
+high-stakes settings. Good uncertainty estimates enable selective
+prediction (abstain when unsure), active learning, and safe deployment.
+
+\subsection{Aleatoric vs.\ Epistemic Uncertainty}
+
+\begin{definition}
+\emph{Aleatoric} uncertainty is irreducible noise inherent in the
+data-generating process (a fair coin's outcome, sensor noise); more data
+does not reduce it. \emph{Epistemic} uncertainty is the model's own
+ignorance due to limited data or capacity; it \emph{is} reducible by
+collecting more data, and is largest in regions far from the training
+distribution.
+\end{definition}
+The distinction matters: epistemic uncertainty flags out-of-distribution
+inputs where the model should not be trusted, while aleatoric uncertainty
+tells you the ceiling on achievable accuracy.
+
+\subsection{Bayesian Neural Networks}
+
+A \emph{Bayesian neural network} places a prior over the weights and
+seeks the posterior $p(\theta \mid \mathcal{D})$, predicting by
+marginalizing:
+\begin{equation}
+p(y \mid \vect{x}, \mathcal{D}) = \int p(y \mid \vect{x}, \theta)\,p(\theta \mid \mathcal{D})\,d\theta.
+\end{equation}
+The exact posterior is intractable; approximations include variational
+inference (Bayes-by-Backprop) and stochastic-gradient MCMC. BNNs capture
+epistemic uncertainty principledly but at substantial computational cost.
+
+\subsection{Deep Ensembles and MC Dropout}
+
+Two practical approximations dominate in practice:
+\begin{itemize}
+  \item \textbf{Deep ensembles}: train $M$ networks from different random
+  initializations; the spread of their predictions estimates epistemic
+  uncertainty. Simple, embarrassingly parallel, and often the strongest
+  performer, at $M\times$ training cost.
+  \item \textbf{MC dropout}: keep dropout \emph{on} at test time and
+  average $T$ stochastic forward passes. This approximates Bayesian
+  inference at almost no extra training cost, though its uncertainty is
+  typically less well-calibrated than ensembles'.
+\end{itemize}
+Whatever the method, always check \emph{calibration}: a reliability
+diagram or the Expected Calibration Error (ECE) reveals whether stated
+confidences match empirical accuracy.
+
+\subsection{Conformal Prediction (Briefly)}
+
+\emph{Conformal prediction} is a distribution-free framework that turns
+any model's scores into prediction \emph{sets} with a guaranteed
+marginal coverage: for a chosen $\alpha$, the true label lies in the set
+with probability at least $1-\alpha$. Using a held-out calibration set,
+it computes a threshold on nonconformity scores; the only assumption is
+exchangeability. It is a lightweight, finite-sample, model-agnostic wrap
+that provides honest uncertainty with formal guarantees---increasingly
+the default for reliable prediction intervals.
+
+\section{Scaling and Distributed Training}
+\label{sec:dist-scaling}
+
+Modern models and datasets exceed a single accelerator's memory and
+patience. Distributed training partitions the work across many devices;
+the axis of partitioning defines the paradigm.
+
+\subsection{Data Parallelism}
+
+Replicate the full model on each device; give each a different shard of
+the minibatch. Each computes gradients locally, and an \emph{all-reduce}
+averages them so all replicas stay synchronized. This is the simplest and
+most common approach, scaling well until the gradient-communication cost
+or the maximum useful batch size becomes the bottleneck.
+
+\subsection{Model and Tensor Parallelism}
+
+When the model itself is too large for one device, split the \emph{model}
+across devices.
+\begin{itemize}
+  \item \textbf{Tensor parallelism}: split individual layers'
+  weight matrices across devices (e.g., partition a matrix multiply's
+  columns), requiring communication within each layer's forward/backward
+  pass. Best within a high-bandwidth node.
+  \item \textbf{Pipeline parallelism}: assign contiguous \emph{layers} to
+  different devices, forming a pipeline. To avoid idle ``bubbles,'' split
+  the batch into micro-batches (GPipe, PipeDream) so stages stay busy.
+\end{itemize}
+Large-model training combines all three axes---data, tensor, and
+pipeline---into \emph{3D parallelism}.
+
+\subsection{Gradient Accumulation and ZeRO}
+
+\paragraph{Gradient accumulation.} Simulate a large batch on limited
+memory by accumulating gradients over several forward/backward passes
+before one optimizer step. It trades time for memory and needs no extra
+devices.
+
+\paragraph{ZeRO / sharding (briefly).} In plain data parallelism, every
+replica redundantly stores the optimizer states, gradients, and
+parameters. \emph{ZeRO} (Zero Redundancy Optimizer, in DeepSpeed) and the
+equivalent \emph{FSDP} (Fully Sharded Data Parallel) \emph{shard} these
+across devices, gathering each shard only when needed. This slashes
+per-device memory, enabling models far larger than one device could hold,
+at the cost of extra communication.
+
+\subsection{Communication Bottlenecks}
+
+Across all paradigms, communication---not computation---is often the
+limiting factor. Mitigations include overlapping communication with
+computation, gradient compression and quantization, efficient collective
+algorithms (ring/tree all-reduce), and topology-aware placement
+(fast intra-node links for tensor parallelism, slower inter-node links
+for data parallelism). The practical scaling efficiency depends heavily on
+the interconnect (NVLink vs.\ InfiniBand vs.\ Ethernet).
+
+\section{AutoML and Hyperparameter Optimization}
+\label{sec:automl}
+
+Model performance often hinges on hyperparameters---learning rate, tree
+depth, regularization---and on architecture and preprocessing choices.
+\emph{AutoML} automates these searches; \emph{hyperparameter
+optimization} (HPO) is its core.
+
+\subsection{Grid and Random Search}
+
+\emph{Grid search} evaluates every combination on a predefined grid:
+exhaustive but cursed by dimensionality (cost grows exponentially in the
+number of hyperparameters). \emph{Random search} samples configurations
+at random and, perhaps counterintuitively, is usually \emph{more}
+efficient: when only a few hyperparameters matter, random sampling
+explores those important dimensions far more finely than a coarse grid.
+
+\subsection{Bayesian Optimization}
+
+\emph{Bayesian optimization} treats HPO as optimizing an expensive,
+black-box function $f(\text{config})$. It maintains a probabilistic
+\emph{surrogate} of $f$ and uses an \emph{acquisition function} to pick
+the next configuration, balancing exploration and exploitation.
+\begin{itemize}
+  \item \textbf{GP-based}: a Gaussian process surrogate gives a posterior
+  mean and variance; acquisition functions like Expected Improvement (EI)
+  or UCB select promising, uncertain points. Excellent in low dimensions;
+  scales poorly with many trials or dimensions.
+  \item \textbf{TPE}: the Tree-structured Parzen Estimator models
+  $p(\text{config} \mid \text{good})$ and $p(\text{config} \mid
+  \text{bad})$ and picks configurations maximizing their ratio. It handles
+  conditional/categorical spaces well and underlies Hyperopt.
+\end{itemize}
+
+\subsection{Hyperband and BOHB}
+
+\emph{Successive halving} allocates a small budget (epochs, data) to many
+configurations, keeps the top fraction, and repeats with larger budgets,
+concentrating resources on promising candidates. \emph{Hyperband} hedges
+over the aggressiveness of halving. \emph{BOHB} combines Hyperband's
+efficient budget allocation with Bayesian (TPE) model-guided sampling,
+getting the best of both: fast early elimination \emph{and} intelligent
+proposals.
+
+\subsection{Tools and Neural Architecture Search}
+
+Mature libraries make HPO routine: \emph{Optuna} (define-by-run,
+TPE-based, with pruning), \emph{Ray Tune} (distributed, many algorithms),
+and \emph{H2O AutoML} (end-to-end model search and ensembling).
+
+\emph{Neural architecture search} (NAS) extends automation to the network
+architecture itself. Early reinforcement-learning and evolutionary NAS
+were staggeringly expensive; differentiable NAS (DARTS) relaxes the
+discrete architecture into a continuous, gradient-optimizable space,
+cutting cost by orders of magnitude. NAS remains resource-intensive and is
+justified mainly when a design is deployed at massive scale.
+
+\begin{keyidea}
+Before reaching for AutoML, fix data leakage, choose the right metric,
+and establish a strong baseline. Automated search over a flawed pipeline
+optimizes the wrong thing efficiently. And always search over
+cross-validation folds, not a single split, to avoid overfitting the
+hyperparameters to one validation set.
+\end{keyidea}
+
+\section{Representation Tradeoffs}
+\label{sec:representation}
+
+Choosing how to \emph{represent} data---especially text---shapes every
+downstream result. Consider the progression of text representations.
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{p{2.6cm} p{4.2cm} p{4.6cm}}
+\toprule
+Representation & Idea & Tradeoffs \\
+\midrule
+TF-IDF & Sparse bag-of-words weighted by term frequency $\times$ inverse document frequency & Interpretable, cheap, strong baseline; ignores word order and meaning; huge sparse vectors \\
+word2vec / GloVe & Dense static embeddings from co-occurrence (skip-gram, CBOW) & Captures semantic similarity; one vector per word regardless of context; cannot disambiguate ``bank'' \\
+Contextual (BERT, LLMs) & Token embeddings conditioned on the whole sentence via attention & Context-sensitive, state-of-the-art accuracy; expensive; opaque; needs GPUs \\
+\bottomrule
+\end{tabular}
+\caption{A spectrum of text representations, from interpretable and cheap to powerful and opaque.}
+\label{tab:representations}
+\end{table}
+
+\emph{TF-IDF} weights a term $t$ in document $d$ as
+\begin{equation}
+\mathrm{tfidf}(t,d) = \mathrm{tf}(t,d)\cdot \log\frac{N}{\mathrm{df}(t)},
+\end{equation}
+rewarding terms frequent in a document but rare across the corpus. It
+remains a formidable baseline for text classification, is fully
+interpretable (each dimension is a word), and costs almost nothing.
+
+\emph{word2vec} and \emph{GloVe} learn dense vectors in which semantic
+relationships appear as geometry (the famous
+$\text{king} - \text{man} + \text{woman} \approx \text{queen}$). But each
+word has a single, \emph{static} vector, unable to distinguish senses.
+
+\emph{Contextual embeddings} from transformers assign a different vector
+to each occurrence based on context, powering the highest accuracy---at
+the price of compute, latency, and interpretability.
+
+\begin{keyidea}[The interpretability--performance frontier]
+There is a recurring tradeoff between interpretability and predictive
+performance. A logistic regression on TF-IDF features can be read and
+audited coefficient by coefficient; a fine-tuned large language model may
+be several points more accurate but is effectively a black box requiring
+the post-hoc tools of Section~\ref{sec:xai}. The right choice depends on
+the stakes: in regulated, high-consequence domains, an interpretable
+model that a human can verify may be worth more than a marginally more
+accurate opaque one. Match the representation---and the model---to the
+constraints of the problem, not to fashion.
+\end{keyidea}
+
+\section*{Chapter Summary}
+
+This chapter mapped the terrain beyond standard supervised learning.
+Under \emph{imbalance}, resample carefully, reweight the loss (focal
+loss), move the threshold, and abandon accuracy for PR-based metrics.
+\emph{Time series} demand stationarity checks, ACF/PACF-guided
+ARIMA/SARIMA or exponential smoothing baselines, optional deep sequence
+models, and above all leakage-free backtesting. \emph{Reinforcement
+learning} formalizes sequential decision-making as MDPs solved by dynamic
+programming, TD methods (Q-learning, SARSA), deep value methods (DQN), and
+policy-gradient/actor-critic/PPO---all governed by the exploration--
+exploitation tradeoff, seen most cleanly in \emph{bandits}. \emph{Online
+learning} bounds regret and adapts to concept drift. \emph{Transfer and
+multi-task learning} reuse shared representations via fine-tuning, domain
+adaptation, and few-shot methods, while \emph{federated learning} trains
+across devices without centralizing data. Responsible deployment requires
+\emph{explainability} (SHAP, LIME, permutation importance, with caution
+about attention), \emph{fairness} (competing metrics constrained by
+impossibility results), and honest \emph{uncertainty} (ensembles, MC
+dropout, conformal prediction). Finally, \emph{distributed training},
+\emph{AutoML}, and thoughtful \emph{representation} choices turn these
+ideas into systems that scale---always subject to the enduring
+interpretability--performance tradeoff.

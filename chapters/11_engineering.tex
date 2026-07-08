@@ -1,0 +1,1125 @@
+\chapter{Practical Machine Learning Engineering}
+\label{ch:engineering}
+
+A trained model that lives in a notebook is a science experiment. A model that
+serves predictions to real users, keeps working next month, can be retrained
+when the world changes, and can be turned off safely when it misbehaves---that
+is an \emph{engineered system}. The gap between the two is where most of the
+value, and most of the difficulty, of applied machine learning actually lives.
+
+This chapter is about that gap. The umbrella term for the discipline is
+\emph{MLOps}: the set of practices, tools, and cultural habits that carry a
+model from a research artifact to a reliable production service and keep it
+healthy over time. It borrows heavily from software engineering (version
+control, testing, continuous integration, monitoring) but adds problems that
+software engineers never had to face: the behavior of the system depends not
+only on code but on \emph{data}, and both the data and the world it describes
+drift out from under you.
+
+We will move roughly in the order a model travels: from notebook to production,
+through the data plumbing that feeds it, the reproducibility discipline that
+lets you trust it, the computational tricks that make it affordable, the
+serving infrastructure that exposes it, the compression that shrinks it, the
+monitoring that watches it, and the CI/CD, cost, and governance machinery that
+keeps the whole thing accountable. We close with a pragmatic checklist you can
+actually use.
+
+\begin{keyidea}
+In classical software, the artifact you ship is code. In machine learning, the
+artifact is \emph{code plus data plus a trained model plus an environment}. Every
+engineering practice in this chapter exists because you now have four things to
+version, test, and monitor instead of one.
+\end{keyidea}
+
+%======================================================================
+\section{From Notebook to Production}
+%======================================================================
+
+\subsection{The ML system lifecycle}
+
+It is tempting to picture machine learning as a straight line: collect data,
+train a model, deploy it, done. In practice it is a loop, and the training step
+is one of the smaller boxes in it. A useful mental model has the following
+stages, repeated indefinitely:
+
+\begin{enumerate}
+  \item \textbf{Scoping.} What decision will this model inform? What does
+        ``good enough'' mean, and how will we measure it in terms the business
+        or user cares about (not just AUC)?
+  \item \textbf{Data.} Sourcing, ingestion, cleaning, labeling, validation, and
+        feature construction. Almost always the largest time sink.
+  \item \textbf{Modeling.} Feature selection, architecture choice, training,
+        hyperparameter tuning, offline evaluation.
+  \item \textbf{Deployment.} Packaging the model, exposing it (batch job or
+        live endpoint), integrating it with the product.
+  \item \textbf{Monitoring.} Watching data quality, drift, latency, cost, and
+        predictive performance in the wild.
+  \item \textbf{Maintenance.} Retraining, rollback, incident response,
+        deprecation.
+\end{enumerate}
+
+The arrows between these stages point in both directions. Monitoring reveals a
+data problem that sends you back to stage two. A modeling insight changes what
+you scope. The single most common mistake made by newcomers is to treat the
+lifecycle as a project with an end date rather than a product with an ongoing
+operating cost.
+
+\begin{remark}
+A widely cited internal figure from Google's ML infrastructure work is that the
+actual ML code---the part a course teaches you---is a small fraction of a
+real-world ML system. The surrounding boxes (configuration, data collection,
+feature extraction, data verification, serving infrastructure, monitoring,
+resource management, process management) dwarf it. Budget your time
+accordingly.
+\end{remark}
+
+\subsection{Why most models never ship}
+
+Surveys of industry practitioners repeatedly find that a large majority of
+models built never make it into production, and of those that do, many are
+quietly abandoned. The reasons are rarely that the model was inaccurate. They
+are almost always \emph{operational}:
+
+\begin{itemize}
+  \item \textbf{No clear owner or objective.} The model answered an interesting
+        question, not a question anyone was waiting to act on.
+  \item \textbf{Data that cannot be reproduced in production.} The notebook
+        joined three CSVs by hand; production has no such join and no one wants
+        to build it.
+  \item \textbf{Training/serving skew.} Features computed one way offline and a
+        different way online, so the deployed model sees inputs it never trained
+        on (Section~\ref{sec:featurestore}).
+  \item \textbf{Latency, cost, or reliability constraints} discovered only at
+        deployment time.
+  \item \textbf{No path to maintenance.} Nobody signed up to retrain it, so it
+        rots.
+\end{itemize}
+
+The lesson is not to build fewer models but to think about deployment from the
+first day, not the last.
+
+\subsection{Technical debt in ML systems}
+
+Software engineers speak of \emph{technical debt}: shortcuts that get you moving
+fast now and charge interest later. Machine learning systems accrue all the
+usual software debt \emph{plus} several forms unique to them:
+
+\begin{itemize}
+  \item \textbf{Entanglement (the CACE principle).} \emph{Changing Anything
+        Changes Everything.} Because a model mixes all its inputs, you cannot
+        change one feature, one hyperparameter, or one data source in isolation;
+        the whole prediction surface shifts. Clean modularity is much harder
+        than in ordinary code.
+  \item \textbf{Data dependencies} are costlier than code dependencies and far
+        harder to detect. An upstream team ``improves'' a logging field and your
+        model silently degrades. Unlike a code dependency, a compiler will not
+        warn you.
+  \item \textbf{Hidden feedback loops.} The model's own predictions influence
+        the future data it is trained on (a recommender changes what users click,
+        which becomes the next training set).
+  \item \textbf{Pipeline jungles and glue code.} Systems accrete a tangle of
+        scripts that transform data from one format to another; the actual
+        learning is a thin layer atop a mountain of plumbing.
+  \item \textbf{Undeclared consumers.} A model's output is quietly consumed by
+        another team's system you have never heard of, so you cannot safely
+        change or retire it.
+\end{itemize}
+
+\begin{keyidea}
+ML technical debt is mostly \emph{data and systems} debt, not modeling debt. The
+antidote is boring discipline: version everything, validate inputs, document
+consumers, and prefer a simple maintainable model to a brilliant unmaintainable
+one.
+\end{keyidea}
+
+%======================================================================
+\section{Data Engineering for Machine Learning}
+%======================================================================
+
+Models are only as good as the data pipeline behind them, and in production that
+pipeline is a first-class engineering artifact. This section covers the plumbing
+that reliably delivers correct data to training and serving.
+
+\subsection{Data pipelines: ETL and ELT}
+
+A \emph{data pipeline} moves data from where it is produced to where it is used,
+transforming it along the way. Two dominant patterns:
+
+\begin{definition}[ETL vs.\ ELT]
+\textbf{ETL} (Extract, Transform, Load) extracts data from sources, transforms
+it (cleaning, joining, aggregating) in a dedicated processing layer, then loads
+the finished result into a warehouse. \textbf{ELT} (Extract, Load, Transform)
+loads raw data into a powerful warehouse or lake first, then transforms it
+in-place using the warehouse's compute (e.g.\ SQL).
+\end{definition}
+
+ETL was the historical norm when storage was expensive and warehouse compute was
+weak; you transformed before loading to save space. ELT dominates modern cloud
+stacks because storage is cheap and warehouses (BigQuery, Snowflake, Redshift)
+are enormously powerful: keep the raw data, transform on demand, and you can
+re-derive features later without re-ingesting. Tools such as dbt formalize the
+``T'' as version-controlled SQL.
+
+Pipelines are typically expressed as \emph{directed acyclic graphs} (DAGs) of
+tasks, orchestrated by a scheduler (Airflow, Dagster, Prefect) that handles
+dependencies, retries, backfills, and alerting. A batch feature pipeline might
+look like:
+
+\begin{lstlisting}[language=Python, caption={A schematic feature pipeline as a DAG (pseudocode).}]
+# Each function is a node; edges are data dependencies.
+raw = extract_events(date=run_date)          # pull yesterday's logs
+clean = validate_and_clean(raw)               # drop malformed rows, dedupe
+sessions = sessionize(clean)                  # group events into sessions
+features = aggregate_features(sessions)       # per-user rolling counts, means
+load_to_feature_store(features, date=run_date)
+\end{lstlisting}
+
+The virtue of expressing this as a DAG is that the orchestrator knows the
+dependencies: if \texttt{sessionize} fails, downstream nodes do not run, and a
+backfill can re-run a single day without recomputing everything.
+
+\subsection{Feature stores}
+\label{sec:featurestore}
+
+The single most pernicious bug in applied ML is \emph{training/serving skew}: a
+feature is computed one way in the training pipeline and a subtly different way
+at serving time. The model trained on ``average purchase over the last 30 days
+computed in nightly Spark'' but is served ``average purchase over the last 30
+days computed in a hurried online SQL query,'' and the two disagree at the
+boundaries. Accuracy silently collapses in production while offline metrics look
+fine.
+
+\begin{definition}[Feature store]
+A \textbf{feature store} is a centralized system for defining, computing,
+storing, and serving features. It maintains an \emph{offline store} (columnar,
+high-throughput, for training and batch scoring) and an \emph{online store}
+(low-latency key-value, for real-time serving), and guarantees that both are
+produced from the same feature definitions.
+\end{definition}
+
+Feature stores (Feast, Tecton, and the offerings baked into cloud ML platforms)
+solve several problems at once:
+
+\begin{itemize}
+  \item \textbf{Consistency.} One definition of a feature, materialized to both
+        stores, kills training/serving skew.
+  \item \textbf{Point-in-time correctness.} When you build a training set, you
+        must join each label with the feature values \emph{as they were at that
+        moment}, not their current values. Using a feature computed after the
+        label leaks the future into the past---\emph{data leakage}---and inflates
+        offline metrics catastrophically. A good feature store does this
+        ``point-in-time'' or ``as-of'' join for you.
+  \item \textbf{Reuse and discovery.} Teams share vetted features instead of
+        re-deriving ``customer lifetime value'' five incompatible ways.
+\end{itemize}
+
+\begin{keyidea}
+If you build only one piece of ML infrastructure, make it the guarantee that the
+features a model trains on are computed identically to the features it serves
+on. Feature stores exist almost entirely to enforce that one invariant.
+\end{keyidea}
+
+\subsection{Data versioning}
+
+Code without version control is unthinkable; data without version control is
+still common, and it should not be. If you cannot say \emph{which} dataset a
+model was trained on, you cannot reproduce it, debug a regression, or satisfy an
+auditor.
+
+Datasets are often too large to store in Git directly. The standard pattern is
+\emph{content-addressed} storage: the large files live in object storage (S3,
+GCS), and a small pointer---a hash of the content plus a location---lives in Git
+alongside the code. Tools like DVC (Data Version Control), LakeFS, and
+lakehouse table formats (Delta Lake, Apache Iceberg, Hudi) implement variations
+of this idea, some adding ``time travel'' so you can query a table as of a past
+version.
+
+\begin{remark}
+Version the \emph{data}, the \emph{code that produced it}, and the \emph{code
+that consumed it}, and record the linkage. ``Model \texttt{v7} was trained by
+commit \texttt{a1b2c3} on dataset hash \texttt{9f8e...}'' is the sentence that
+turns a mysterious production regression into a ten-minute investigation.
+\end{remark}
+
+\subsection{Data validation and quality checks}
+
+Because a model's behavior is determined by its inputs, corrupt inputs are a
+correctness bug even when the code is perfect. Data validation means asserting,
+automatically and continuously, that data meets expectations before it is used.
+Typical checks:
+
+\begin{itemize}
+  \item \textbf{Completeness:} required columns present, null rate below a
+        threshold.
+  \item \textbf{Range and type:} ages in $[0, 120]$, currency non-negative,
+        categorical values in an allowed set.
+  \item \textbf{Uniqueness and referential integrity:} primary keys unique,
+        foreign keys resolve.
+  \item \textbf{Distributional:} the fraction of a category, or the mean of a
+        numeric field, has not shifted beyond a tolerance since yesterday.
+  \item \textbf{Volume:} today's row count is within a plausible band (a sudden
+        drop usually means an upstream failure, not a quiet Tuesday).
+\end{itemize}
+
+Frameworks such as Great Expectations, Pandera, TensorFlow Data Validation, and
+dbt tests let you express these declaratively and fail the pipeline loudly when
+they break. The guiding principle: \emph{fail fast and refuse to serve garbage},
+rather than let a model quietly consume it.
+
+\begin{lstlisting}[language=Python, caption={Declarative data expectations (Pandera-style).}]
+import pandera as pa
+from pandera import Column, Check
+
+schema = pa.DataFrameSchema({
+    "user_id":   Column(int, nullable=False, unique=True),
+    "age":       Column(int, Check.in_range(0, 120), nullable=True),
+    "country":   Column(str, Check.isin(["US", "CA", "MX", "BR"])),
+    "purchase":  Column(float, Check.ge(0.0)),
+})
+
+# Raises a SchemaError listing every violated expectation.
+validated = schema.validate(df, lazy=True)
+\end{lstlisting}
+
+\subsection{Schema and contract enforcement}
+
+A \emph{schema} declares the structure and types of your data; a \emph{data
+contract} goes further and makes it an agreement between the producer of the
+data and its consumers. The producing team promises: these fields, these types,
+these semantics, this freshness, and we will version the contract and warn you
+before we break it. This turns the ``undeclared consumer'' and ``silent upstream
+change'' failure modes into caught, negotiated events.
+
+Serialization formats with explicit schemas (Protocol Buffers, Avro, Parquet)
+help enforce contracts mechanically, and schema registries can reject a
+producer that tries to publish incompatible data. The cultural shift---treating
+data as a product with an SLA rather than exhaust from some other system---is at
+least as important as the tooling.
+
+%======================================================================
+\section{Reproducibility}
+%======================================================================
+
+An experiment you cannot reproduce is not a result; it is an anecdote.
+Reproducibility means that given the same code, data, and configuration, you (or
+a colleague, or you in six months) get the same model and the same numbers. It
+is the foundation on which debugging, auditing, and trust all rest.
+
+\subsection{Random seeds}
+
+Machine learning is shot through with randomness: weight initialization, data
+shuffling, dropout, augmentation, mini-batch sampling, train/test splits. Seed
+every source of it and record the seed.
+
+\begin{lstlisting}[language=Python, caption={Seeding the common sources of randomness.}]
+import os, random, numpy as np, torch
+
+def seed_everything(seed: int = 42):
+    os.environ["PYTHONHASHSEED"] = str(seed)
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    torch.cuda.manual_seed_all(seed)
+\end{lstlisting}
+
+A subtle but essential point: seeding fixes randomness only if the rest of the
+environment is fixed too. A different library version, a different number of
+worker processes, or different hardware can still change results even with an
+identical seed.
+
+\subsection{Environment and dependency pinning}
+
+``It works on my machine'' is the enemy. The set of installed packages---and
+their exact versions, down to transitive dependencies---is part of your
+experiment. Pin it.
+
+\begin{itemize}
+  \item Prefer \emph{lock files} (\texttt{poetry.lock}, \texttt{Pipfile.lock},
+        \texttt{conda-lock}, \texttt{pip freeze > requirements.txt} at minimum)
+        that record exact resolved versions, not loose ranges like
+        \texttt{numpy>=1.20}.
+  \item Pin the language runtime and, for GPU work, the CUDA/cuDNN versions,
+        which frequently change numerical behavior.
+  \item Commit the lock file to version control next to the code.
+\end{itemize}
+
+\subsection{Containerization with Docker}
+
+Pinned Python packages still assume a particular operating system, system
+libraries, and drivers. \emph{Containerization} packages the application
+\emph{and its entire userland environment} into a portable image that runs
+identically on your laptop, a colleague's machine, CI, and the production
+cluster.
+
+\begin{definition}[Container]
+A \textbf{container} is a lightweight, isolated process that bundles an
+application with its dependencies and a minimal filesystem, sharing the host
+kernel. A \textbf{Docker image} is the immutable, versioned template from which
+containers are launched.
+\end{definition}
+
+\begin{lstlisting}[language=bash, caption={A minimal Dockerfile for a training/serving image.}]
+FROM python:3.11-slim
+
+# System deps first so this layer caches across code changes.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        build-essential && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install --no-cache-dir -r requirements.txt   # pinned versions
+
+COPY . .
+CMD ["python", "serve.py"]
+\end{lstlisting}
+
+Order matters: copy and install dependencies \emph{before} copying source code,
+so that Docker's layer cache does not reinstall every dependency each time you
+edit a line of code. For fleets of containers, orchestrators like Kubernetes
+schedule, scale, and heal them---but a single well-built image already buys you
+most of the reproducibility benefit.
+
+\subsection{Experiment tracking}
+
+When you run hundreds of training runs with different data, features, and
+hyperparameters, memory and spreadsheets fail. \emph{Experiment tracking} tools
+(MLflow, Weights \& Biases, Neptune, Comet) log, for every run, its parameters,
+metrics, code version, dataset version, artifacts (the trained model, plots),
+and environment. Conceptually each run becomes a queryable record:
+
+\begin{center}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Run & Params logged & Metrics logged & Artifacts \\
+\midrule
+\texttt{a1b2} & lr, batch, seed, arch & val\_auc, loss curve & model, ROC plot \\
+\texttt{c3d4} & lr, batch, seed, arch & val\_auc, loss curve & model, ROC plot \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+You can then answer ``which hyperparameters gave the best validation AUC, and on
+which data version?'' without archaeology, and reproduce any run from its logged
+inputs.
+
+\begin{lstlisting}[language=Python, caption={Logging a run (MLflow-style, conceptual).}]
+import mlflow
+
+with mlflow.start_run():
+    mlflow.log_params({"lr": 3e-4, "batch": 256, "seed": 42})
+    model = train(...)
+    mlflow.log_metric("val_auc", auc)
+    mlflow.log_artifact("roc_curve.png")
+    mlflow.sklearn.log_model(model, "model")   # versioned in the registry
+\end{lstlisting}
+
+\subsection{Configuration management}
+
+Hard-coded constants scattered through a script are un-reproducible and
+un-auditable. Externalize every knob---data paths, hyperparameters, feature
+lists, thresholds---into configuration files (YAML) or a config framework
+(Hydra, OmegaConf). The run is then fully described by \emph{code version +
+config file + data version}, and you can diff two experiments by diffing two
+config files.
+
+\begin{lstlisting}[language=yaml, caption={A training config as data, not code.}]
+data:
+  train_uri: s3://bucket/train/v7/
+  features: [age, country, purchase_30d, sessions_7d]
+model:
+  arch: gradient_boosted_trees
+  learning_rate: 0.03
+  max_depth: 6
+training:
+  seed: 42
+  early_stopping_rounds: 50
+\end{lstlisting}
+
+\subsection{Deterministic training caveats}
+
+Even with seeds, pinned dependencies, and a container, bit-for-bit determinism
+on GPUs is not guaranteed by default. Several culprits:
+
+\begin{itemize}
+  \item \textbf{Non-deterministic GPU kernels.} Many CUDA operations (some
+        convolutions, atomic-add reductions, scatter operations) accumulate
+        floating-point results in a nondeterministic order. Since floating-point
+        addition is not associative, the sum changes slightly.
+  \item \textbf{Autotuning.} Libraries benchmark and pick the fastest kernel at
+        runtime, which can vary (\texttt{torch.backends.cudnn.benchmark}).
+  \item \textbf{Parallelism and asynchrony.} Multi-worker data loading and
+        distributed reductions introduce ordering variation.
+\end{itemize}
+
+Frameworks offer a strict mode (e.g.\ \texttt{torch.use\_deterministic\_algorithms(True)})
+that forces deterministic kernels---at a real speed cost, and sometimes with an
+error if no deterministic implementation exists. In practice, aim for
+\emph{statistical reproducibility} (results that agree within noise and lead to
+the same conclusions) rather than bit-exactness, unless a regulatory or
+debugging need demands the latter.
+
+%======================================================================
+\section{Efficient Computation}
+%======================================================================
+
+Making a model \emph{correct} is one problem; making it \emph{fast and cheap
+enough} is another, and it decides whether a system is viable. A few principles
+recur.
+
+\subsection{Vectorization}
+
+Interpreted per-element loops in Python are slow because each iteration pays
+interpreter overhead. \emph{Vectorization} expresses the computation as
+operations over whole arrays, which dispatch to optimized, compiled,
+SIMD-parallel routines (BLAS, and GPU kernels). The speedup is routinely one to
+two orders of magnitude.
+
+\begin{lstlisting}[language=Python, caption={The same computation, un-vectorized and vectorized.}]
+# Slow: Python-level loop.
+out = []
+for i in range(len(x)):
+    out.append(x[i] * w + b)
+
+# Fast: one vectorized expression over the whole array.
+out = x * w + b        # NumPy / PyTorch broadcast, runs in compiled code
+\end{lstlisting}
+
+The mental discipline is: if you find yourself writing a \texttt{for} loop over
+data points, ask whether it can be a matrix operation instead.
+
+\subsection{Batching}
+
+Processing examples one at a time wastes hardware; the fixed overhead of a kernel
+launch or a memory transfer is amortized over the batch. Larger batches improve
+\emph{throughput} (examples per second) up to the point where they no longer fit
+in memory. But batch size is not free to choose: in training it interacts with
+optimization (very large batches can hurt generalization and require learning-
+rate rescaling), and in serving it trades latency for throughput
+(Section~\ref{sec:latency}).
+
+\subsection{GPUs and TPUs}
+
+CPUs have a few powerful cores optimized for latency and branchy control flow.
+GPUs have thousands of simpler cores optimized for throughput on the same
+operation applied to massive arrays---exactly the dense linear algebra at the
+heart of neural networks. TPUs are Google's application-specific accelerators
+built around a systolic-array matrix-multiply unit, specialized further for the
+same workload.
+
+The practical consequences for the engineer:
+
+\begin{itemize}
+  \item \textbf{Data movement is often the bottleneck}, not compute. Copying
+        data between host (CPU) and device (GPU) memory is expensive; keep data
+        on the device and feed it fast enough that the accelerator does not
+        starve.
+  \item \textbf{Utilization matters more than peak FLOPs.} A GPU idling while it
+        waits for the data loader is money burned. Profile before you buy a
+        bigger one.
+  \item \textbf{Memory is the hard constraint.} Model weights, activations,
+        gradients, and optimizer state all must fit; running out of GPU memory is
+        the most common training failure.
+\end{itemize}
+
+\subsection{Memory vs.\ compute tradeoffs}
+
+Many efficiency techniques trade one scarce resource for another. Knowing which
+you are short on tells you which lever to pull.
+
+\begin{itemize}
+  \item \textbf{Gradient (activation) checkpointing} discards intermediate
+        activations during the forward pass and recomputes them during the
+        backward pass. It \emph{saves memory} at the cost of \emph{extra
+        compute}---enabling larger models or batches on the same GPU.
+  \item \textbf{Gradient accumulation} simulates a large batch by summing
+        gradients over several small forward/backward passes before an optimizer
+        step, trading time for memory.
+  \item \textbf{Caching and memoization} do the reverse: spend memory to avoid
+        recomputation.
+\end{itemize}
+
+\subsection{Profiling}
+
+Do not guess where the time goes; measure. Profilers (\texttt{cProfile} and
+line profilers for Python, the PyTorch/TensorFlow profilers and NVIDIA Nsight
+for GPU work) show you where cycles and memory actually go. The canonical
+mistakes profiling reveals: an input pipeline that cannot keep the GPU fed, an
+accidental host--device sync inside a loop, or an $O(n^2)$ operation hiding in
+what looked like preprocessing.
+
+\begin{keyidea}
+Optimize the bottleneck, not the part you find interesting. Amdahl's law is
+merciless: making a step that is $5\%$ of runtime twice as fast saves you at
+most $2.5\%$. Profile first.
+\end{keyidea}
+
+\subsection{Mixed precision}
+
+Standard training uses 32-bit floats (FP32). \emph{Mixed-precision} training
+performs most operations in 16-bit (FP16 or bfloat16), keeping a few numerically
+sensitive parts in FP32. Benefits: roughly half the memory for activations and
+weights, and large speedups on hardware with dedicated 16-bit matrix units
+(tensor cores).
+
+The catch is dynamic range. FP16 has few exponent bits, so small gradients
+underflow to zero. \emph{Loss scaling} multiplies the loss by a large factor
+before backpropagation (shifting gradients into FP16's representable range) and
+divides it back out before the optimizer step. \texttt{bfloat16} sidesteps much
+of this by keeping FP32's exponent range at the cost of mantissa precision,
+which is why it is popular for large-model training. Modern frameworks automate
+this with a single ``automatic mixed precision'' context.
+
+%======================================================================
+\section{Model Serving}
+%======================================================================
+
+Serving is how the model meets the world. The first architectural decision is
+\emph{when} predictions are needed.
+
+\subsection{Batch vs.\ online inference}
+
+\begin{definition}[Batch vs.\ online inference]
+\textbf{Batch (offline) inference} scores a large set of inputs on a schedule
+and stores the results for later lookup---e.g.\ recomputing recommendations for
+every user nightly. \textbf{Online (real-time) inference} scores a single input
+(or small batch) on demand, synchronously, in response to a live request---e.g.\
+scoring a transaction for fraud as it happens.
+\end{definition}
+
+Batch is simpler, cheaper, and easier to monitor: it is just a scheduled data
+pipeline, latency is irrelevant, and you can inspect all outputs before anyone
+sees them. Prefer it whenever the predictions can be precomputed. Online serving
+is necessary when the input is unknown until request time or must reflect the
+latest data, but it brings the full weight of running a low-latency,
+high-availability service. A common hybrid is \emph{near-line}: precompute what
+you can, and compute the rest on demand.
+
+\subsection{Endpoints: REST and gRPC}
+
+An online model is typically wrapped behind a network endpoint. \textbf{REST}
+over HTTP with JSON is ubiquitous, human-readable, and easy to debug.
+\textbf{gRPC} uses HTTP/2 and Protocol Buffers (binary, schema-defined
+messages); it is faster, supports streaming, and enforces a typed contract,
+which is why it is common for high-throughput internal microservices. Purpose-
+built model servers (TensorFlow Serving, TorchServe, NVIDIA Triton, KServe,
+BentoML) offer both, plus versioning, batching, and metrics out of the box.
+
+\begin{lstlisting}[language=Python, caption={A minimal REST inference endpoint (FastAPI).}]
+from fastapi import FastAPI
+from pydantic import BaseModel
+import joblib
+
+app = FastAPI()
+model = joblib.load("model.pkl")     # loaded once at startup, not per request
+
+class Request(BaseModel):
+    features: list[float]
+
+@app.post("/predict")
+def predict(req: Request):
+    score = model.predict_proba([req.features])[0, 1]
+    return {"score": float(score)}
+\end{lstlisting}
+
+\subsection{Latency vs.\ throughput}
+\label{sec:latency}
+
+Two performance metrics that pull in opposite directions:
+
+\begin{itemize}
+  \item \textbf{Latency}: time to serve one request. Report \emph{tail}
+        percentiles (p95, p99), not the mean---users experience the tail, and a
+        good average can hide a terrible p99.
+  \item \textbf{Throughput}: requests served per second across the system.
+\end{itemize}
+
+\emph{Dynamic (adaptive) request batching} illustrates the tension: the server
+holds incoming requests for a few milliseconds, groups them, and runs one padded
+batch through the accelerator. This dramatically raises throughput (better GPU
+utilization) at the cost of a small added latency for each request. The right
+operating point depends entirely on your SLA---an interactive UI may need p99
+under 100\,ms, while an internal enrichment job may happily trade latency for
+cost.
+
+\subsection{Autoscaling}
+
+Real traffic is uneven. \emph{Autoscaling} adjusts the number of serving
+replicas to match load, based on a signal such as CPU/GPU utilization, request
+rate, or queue depth. Two dimensions: \emph{horizontal} scaling adds more
+replicas (the usual approach for stateless inference); \emph{vertical} scaling
+gives each replica more resources. Watch for cold starts---spinning up a new
+replica and loading a multi-gigabyte model into GPU memory can take
+seconds---which argues for keeping a warm minimum and scaling ahead of demand.
+Scaling to zero saves money for spiky, tolerant workloads but pays the
+cold-start tax on the first request.
+
+\subsection{Cloud vs.\ edge}
+
+\begin{center}
+\begin{tabular}{@{}p{0.14\textwidth}p{0.38\textwidth}p{0.38\textwidth}@{}}
+\toprule
+ & \textbf{Cloud / server} & \textbf{Edge / on-device} \\
+\midrule
+Compute & Abundant, elastic, expensive per hour & Fixed, limited, cheap once deployed \\
+Latency & Network round-trip; can be far & No round-trip; very low \\
+Privacy & Data leaves the device & Data can stay on device \\
+Connectivity & Requires it & Works offline \\
+Updates & Instant, centralized & Must push to devices \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Edge deployment (phones, cameras, vehicles, IoT) is compelling for latency,
+privacy, offline operation, and per-request cost, but forces you to fit within
+tight compute, memory, and power budgets---which is exactly what the next section
+is about.
+
+%======================================================================
+\section{Model Compression and Efficiency}
+%======================================================================
+
+A model that is accurate but too large, slow, or power-hungry to deploy is not
+deployable. Compression techniques shrink models and speed up inference, usually
+trading a small amount of accuracy for large gains in latency, memory, and cost.
+
+\subsection{Quantization}
+
+\begin{definition}[Quantization]
+\textbf{Quantization} reduces the numerical precision of a model's weights (and
+often activations), typically from 32-bit floats to 8-bit integers, sometimes
+lower. A real value $x$ is mapped to an integer $q$ via a scale $s$ and zero-point
+$z$:
+\[
+  q = \operatorname{round}\!\left(\frac{x}{s}\right) + z,
+  \qquad
+  \hat{x} = s\,(q - z).
+\]
+\end{definition}
+
+INT8 quantization roughly quarters model size and, on hardware with fast integer
+math, substantially speeds up inference. Two regimes:
+
+\begin{itemize}
+  \item \textbf{Post-training quantization (PTQ).} Quantize an
+        already-trained model, calibrating the scales on a small representative
+        dataset. Cheap and fast; a small accuracy drop is typical.
+  \item \textbf{Quantization-aware training (QAT).} Simulate quantization
+        \emph{during} training (fake-quantize in the forward pass, full precision
+        for gradients) so the model learns weights robust to the rounding. More
+        expensive, but recovers most of the lost accuracy, and is the tool of
+        choice when PTQ degrades too much or you push below 8 bits.
+\end{itemize}
+
+\subsection{Pruning}
+
+Pruning removes parameters that contribute little, exploiting the fact that
+trained networks are heavily over-parameterized.
+
+\begin{itemize}
+  \item \textbf{Unstructured pruning} zeroes out individual weights (e.g.\ the
+        smallest-magnitude ones). It yields very high sparsity but produces a
+        sparse weight matrix that only speeds up inference on hardware/libraries
+        that exploit sparsity---often it just saves storage.
+  \item \textbf{Structured pruning} removes whole units: entire channels,
+        filters, attention heads, or layers. It yields a genuinely smaller,
+        dense model that runs faster on ordinary hardware, at the cost of coarser
+        granularity and usually more accuracy loss per parameter removed.
+\end{itemize}
+
+Pruning is typically iterative: prune a bit, fine-tune to recover accuracy,
+repeat. The \emph{lottery ticket hypothesis} observes that dense networks often
+contain sparse subnetworks that, trained from the original initialization, match
+the full model---evidence that much of the network was redundant all along.
+
+\subsection{Knowledge distillation}
+
+\begin{definition}[Knowledge distillation]
+\textbf{Distillation} trains a small ``student'' model to mimic a large
+``teacher'' model. Beyond the hard labels, the student is trained to match the
+teacher's full output distribution (its \emph{soft targets}, the logits softened
+by a temperature $T$), which carry richer information about how the teacher
+generalizes---its ``dark knowledge.''
+\end{definition}
+
+A common loss blends matching the teacher and matching the true labels:
+\[
+  \mathcal{L}
+  = \alpha\, T^2 \,\KL\!\big(\sigma(z_t/T)\,\|\,\sigma(z_s/T)\big)
+  \;+\; (1-\alpha)\,\mathcal{L}_{\text{CE}}(y, \sigma(z_s)),
+\]
+where $z_t, z_s$ are teacher and student logits, $\sigma$ is softmax, and the
+$T^2$ factor keeps gradient magnitudes comparable across temperatures. The
+result---a much smaller model at a fraction of the inference cost---is how many
+production ``tiny'' models are made; distilled variants of large language and
+vision models are a mainstay of on-device AI.
+
+\subsection{Low-rank factorization}
+
+A large weight matrix $W \in \R^{m \times n}$ can be approximated by the product
+of two thin matrices, $W \approx A B$ with $A \in \R^{m \times r}$ and $B \in
+\R^{r \times n}$ for $r \ll \min(m,n)$. This cuts parameters and multiply-adds
+from $mn$ to $r(m+n)$. The same idea powers \emph{LoRA}
+(low-rank adaptation) for efficient fine-tuning, where only small low-rank update
+matrices are trained while the base weights stay frozen.
+
+\subsection{The accuracy--latency tradeoff}
+
+\begin{keyidea}
+Compression is a dial, not a switch. Each technique lets you trade accuracy for
+latency, memory, and cost. The right setting is defined by your deployment
+constraint and your \emph{business} tolerance for error---not by chasing the last
+decimal of validation accuracy. Always measure the compressed model on your real
+metric and real hardware; ``4\texttt{x} smaller for a 0.3\% accuracy drop'' is a
+great trade if 0.3\% is invisible to users.
+\end{keyidea}
+
+%======================================================================
+\section{Monitoring in Production}
+%======================================================================
+
+A deployed model is not done; it is now a live system whose environment drifts.
+Monitoring is how you notice, ideally before your users do. Unlike ordinary
+software, an ML system can be perfectly healthy by every infrastructure metric
+(no errors, low latency) while quietly making worse and worse predictions.
+
+\subsection{Data drift and concept drift}
+
+\begin{definition}[Data drift vs.\ concept drift]
+\textbf{Data (covariate) drift} is a change in the distribution of the inputs,
+$P(X)$: the population you score today differs from the one you trained on.
+\textbf{Concept drift} is a change in the relationship between inputs and target,
+$P(Y \mid X)$: the same inputs now imply a different outcome.
+\end{definition}
+
+Data drift is common and often benign-looking (a new user segment, a seasonal
+shift). Concept drift is more dangerous because the very rules the model learned
+are now wrong---consider a fraud model after fraudsters change tactics, or a
+demand model after a pandemic. Both degrade performance, and both are invisible
+unless you measure for them.
+
+\subsection{Detecting drift}
+
+The idea is to compare a recent window of production data against a reference
+(training or a stable baseline) and quantify the difference per feature and on
+the predictions themselves.
+
+\paragraph{Population Stability Index (PSI).} A widely used measure for one
+variable. Bin the reference and current distributions into the same $B$ buckets,
+with proportions $a_i$ (reference) and $b_i$ (current):
+\[
+  \text{PSI} = \sum_{i=1}^{B} (b_i - a_i)\,\ln\!\frac{b_i}{a_i}.
+\]
+A common rule of thumb: PSI $< 0.1$ means no meaningful shift, $0.1$--$0.25$ a
+moderate shift worth watching, and $> 0.25$ a major shift warranting action.
+
+\paragraph{Kolmogorov--Smirnov (KS) test.} For a continuous feature, the KS
+statistic is the maximum gap between the two empirical cumulative distribution
+functions,
+\[
+  D = \sup_{x} \abs{F_{\text{ref}}(x) - F_{\text{cur}}(x)},
+\]
+with a p-value for whether the samples come from the same distribution. Other
+tools include the chi-squared test for categoricals, and distances such as
+Jensen--Shannon and Wasserstein.
+
+\begin{remark}
+With large production volumes, statistical tests become hypersensitive: any tiny,
+practically irrelevant difference becomes ``significant.'' Prefer effect-size
+measures (PSI, distribution distances) with sensible thresholds, and alert on
+sustained shifts rather than single noisy windows.
+\end{remark}
+
+\subsection{Performance monitoring and feedback loops}
+
+Drift metrics are proxies; the thing you truly care about is predictive
+performance, which requires \emph{ground-truth labels}. The central difficulty is
+\emph{label latency}: you learn whether a loan defaulted months later, whether a
+recommendation was good only if the user returns. Strategies:
+
+\begin{itemize}
+  \item \textbf{Delayed evaluation:} log predictions, join them to labels as
+        they arrive, and compute rolling performance on a lag.
+  \item \textbf{Proxy metrics:} monitor prediction distributions and business
+        KPIs (click-through, conversion) that respond faster than true labels.
+  \item \textbf{Feedback loops:} capture outcomes as new training data---but
+        beware that the model's own actions bias what you observe (you only see
+        outcomes for loans you approved), a form of \emph{selection bias} that
+        can corrupt the next model if uncorrected.
+\end{itemize}
+
+\subsection{Safe rollout: shadow, canary, and A/B}
+
+You never trust a new model blindly. Progressive-delivery patterns limit blast
+radius:
+
+\begin{itemize}
+  \item \textbf{Shadow deployment.} The new model receives a copy of live
+        traffic and makes predictions, but its outputs are logged and
+        \emph{not} served to users. You compare its behavior and latency against
+        the incumbent with zero user risk.
+  \item \textbf{Canary release.} Route a small slice of real traffic (say 5\%)
+        to the new model, watch metrics closely, and ramp up only if healthy;
+        roll back instantly if not.
+  \item \textbf{A/B testing.} Split traffic between old and new and measure a
+        \emph{business} outcome with statistical rigor, to confirm the new model
+        is actually better on what matters---not just on offline AUC.
+\end{itemize}
+
+\begin{keyidea}
+Offline metrics predict online performance imperfectly at best. Shadow, canary,
+and A/B are how you learn the truth in production while keeping the ability to
+undo a mistake in seconds. Never wire a fresh model to 100\% of traffic in one
+step.
+\end{keyidea}
+
+%======================================================================
+\section{CI/CD for Machine Learning}
+%======================================================================
+
+Continuous Integration and Continuous Delivery (CI/CD) automate the path from a
+committed change to a validated deployment. In ML the pipeline must test code,
+\emph{and} data, \emph{and} the model---and, distinctively, it may be triggered
+by new data rather than only by new code (sometimes called ``continuous
+training,'' CT).
+
+\subsection{Testing ML code and data}
+
+Test at several levels, from cheapest and most frequent to slowest:
+
+\begin{itemize}
+  \item \textbf{Unit tests} for deterministic logic: feature transforms,
+        preprocessing, and utilities. A feature function should have tests like
+        any other function.
+  \item \textbf{Data tests} (the validation checks of the data section) run in
+        CI against sample data and in production against live data.
+  \item \textbf{Model tests.} Assert that a freshly trained model clears a
+        minimum performance bar on a held-out set (a regression gate), behaves
+        sensibly on known-answer examples, is invariant where it should be
+        (e.g.\ prediction unchanged when an irrelevant field changes), and does
+        not regress on slices that matter (per-segment, fairness). These are
+        sometimes called \emph{behavioral tests}.
+  \item \textbf{Integration tests} for the serving path: does the packaged
+        model load, accept a request, and return a well-formed response within
+        the latency budget?
+\end{itemize}
+
+\subsection{Model registries}
+
+A \emph{model registry} is the system of record for trained models: it stores
+each versioned model artifact together with its lineage (which code, data, and
+run produced it), its metrics, and its \emph{stage} (e.g.\ \texttt{staging},
+\texttt{production}, \texttt{archived}). Promotion between stages is the gated,
+audited event that puts a model live or retires it, and it is what a rollback
+targets. Registries are usually part of the experiment-tracking platform (MLflow,
+SageMaker, Vertex).
+
+\subsection{Automated retraining}
+
+Because models decay, many systems retrain on a schedule (nightly, weekly) or on
+a trigger (a drift alarm, a performance drop, a threshold of new labeled data).
+Crucially, ``retrain'' must mean ``retrain \emph{and re-validate}'': an automated
+retrain that skips the model tests and ships a worse model on schedule is a
+liability, not an asset. The safe pattern is retrain $\rightarrow$ evaluate
+against the current production model $\rightarrow$ promote only if better
+$\rightarrow$ canary $\rightarrow$ full rollout, with a human in the loop for
+high-stakes decisions.
+
+\subsection{Rollback}
+
+The most important operational capability is the ability to \emph{undo}. Because
+the registry keeps prior versions and their artifacts, rolling back should be a
+fast configuration change---repoint the endpoint at the previous model
+version---not a rebuild. Rehearse it. A rollback you have never tested is a
+rollback that will fail during the incident when you need it most.
+
+%======================================================================
+\section{Hyperparameter Tuning in Practice}
+%======================================================================
+
+Hyperparameters (learning rate, tree depth, regularization strength, architecture
+choices) are not learned by training; you search for them. We treat the theory
+elsewhere and give here only the practitioner's summary.
+
+\begin{itemize}
+  \item \textbf{Grid search} evaluates every combination on a predefined grid.
+        Simple and exhaustive but suffers the curse of dimensionality---cost
+        explodes multiplicatively with the number of hyperparameters.
+  \item \textbf{Random search} samples combinations at random. Counterintuitively
+        it usually beats grid search for the same budget, because typically only
+        a few hyperparameters matter and random sampling explores those axes
+        more finely rather than wasting trials on irrelevant ones.
+  \item \textbf{Bayesian optimization} builds a probabilistic surrogate model of
+        the validation-score surface and uses it to propose the next, most
+        promising configuration, spending trials intelligently. Tools such as
+        Optuna, Hyperopt, and Ray Tune implement this and add \emph{early
+        stopping} of unpromising trials (e.g.\ Hyperband/ASHA), which often saves
+        more compute than the search strategy itself.
+\end{itemize}
+
+\begin{remark}
+Tune against a validation set (or cross-validation), never the test set, and
+budget the search: an exhaustive hunt for the last $0.2\%$ of accuracy is rarely
+worth the compute cost or the risk of overfitting the validation set. See the
+special-topics chapter for the underlying theory.
+\end{remark}
+
+%======================================================================
+\section{Cost, Security, and Governance}
+%======================================================================
+
+Production ML runs inside an organization with budgets, adversaries, users with
+rights, and regulators. Ignoring these turns a technical success into an
+institutional failure.
+
+\subsection{Compute cost management}
+
+ML compute---especially GPUs and large-scale training---is expensive, and cloud
+bills grow silently. Practical levers:
+
+\begin{itemize}
+  \item \textbf{Right-size} instances; a job that fits on one GPU should not
+        book eight.
+  \item \textbf{Spot/preemptible} instances for fault-tolerant, checkpointed
+        training can cut cost dramatically at the price of possible interruption.
+  \item \textbf{Autoscaling and scale-to-zero} for bursty serving; do not pay
+        for idle replicas overnight.
+  \item \textbf{Cache and reuse}: precompute embeddings and features once;
+        distill or quantize to shrink recurring inference cost, which usually
+        dominates training cost over a model's lifetime.
+  \item \textbf{Attribute cost} back to models and teams so that expensive
+        experiments are a visible, owned decision.
+\end{itemize}
+
+\subsection{Model and data access control}
+
+Treat models and their training data as sensitive assets. Apply the
+\emph{principle of least privilege}: services and people get the minimum access
+they need. Authenticate and authorize inference endpoints, encrypt data at rest
+and in transit, keep secrets (keys, tokens) out of code and in a secret manager,
+and audit access. ML adds threat surfaces of its own---data-poisoning attacks
+that corrupt training data, adversarial inputs crafted to fool a model, model
+extraction via probing, and membership-inference attacks that recover training
+records---so security review belongs in the ML lifecycle, not only the app layer.
+
+\subsection{PII and privacy}
+
+Personally identifiable information (PII) demands special care. Minimize what you
+collect, anonymize or pseudonymize where possible, and remember that models can
+\emph{memorize} training data---a large model can sometimes be induced to emit
+verbatim records it was trained on. Techniques such as differential privacy add
+calibrated noise to bound how much any individual record influences the model,
+and federated learning trains without centralizing raw data. Track data lineage
+so that a deletion request (a data subject exercising their rights) can actually
+be honored across your pipelines.
+
+\subsection{Model cards and documentation}
+
+\begin{definition}[Model card]
+A \textbf{model card} is a short standardized document accompanying a model that
+states its intended use, training data and its provenance, evaluation results
+\emph{including performance across relevant subgroups}, known limitations and
+failure modes, and ethical or fairness considerations.
+\end{definition}
+
+Analogous \emph{datasheets} document datasets. This documentation is not
+bureaucratic overhead: it is how the next engineer, an auditor, or an affected
+user learns what the model is for, where it should \emph{not} be used, and how it
+was validated. It also makes ``undeclared consumer'' and misuse failures far less
+likely.
+
+\subsection{Regulatory considerations}
+
+Depending on domain and geography you may face real legal obligations: privacy
+regimes such as the GDPR and CCPA (consent, data-subject rights, a ``right to
+explanation'' for automated decisions); sector rules like HIPAA (health) and
+fair-lending law (finance), which can require documented, non-discriminatory
+models; and emerging AI-specific regulation such as the EU AI Act, which imposes
+graduated obligations by risk tier. The engineering implications recur: keep
+lineage and audit trails, be able to explain and reproduce decisions, monitor for
+disparate impact, and retain the ability to disable a system. Consult
+domain-specific guidance; this is a pointer, not legal advice.
+
+%======================================================================
+\section{A Pragmatic Checklist for Shipping a Model}
+%======================================================================
+
+None of the preceding is useful as trivia. Here it is as a checklist you can run
+against a system before you put it in front of users, and revisit while it runs.
+
+\paragraph{Before you build.}
+\begin{itemize}
+  \item The decision the model informs, and its owner, are named.
+  \item Success is defined in a \emph{business/user} metric, with a threshold,
+        not only an offline score.
+  \item A simple baseline (heuristic or trivial model) is measured; the ML model
+        must beat it to justify its cost.
+\end{itemize}
+
+\paragraph{Data.}
+\begin{itemize}
+  \item Training data is versioned and its lineage recorded.
+  \item Features are computed by shared definitions, identically for training and
+        serving (no skew); point-in-time joins prevent leakage.
+  \item Automated validation checks (schema, ranges, null rates, volume,
+        distribution) run in the pipeline and fail loudly.
+\end{itemize}
+
+\paragraph{Reproducibility.}
+\begin{itemize}
+  \item Seeds set; dependencies pinned in a lock file; environment containerized.
+  \item Every run's params, metrics, data version, and code version are tracked.
+  \item The trained model is in a registry with its lineage; you can reproduce it.
+\end{itemize}
+
+\paragraph{Serving.}
+\begin{itemize}
+  \item Batch vs.\ online decision is deliberate and justified.
+  \item Latency (p95/p99) and throughput meet the SLA on real hardware;
+        cost per prediction is known.
+  \item The endpoint loads the model once, validates inputs, and degrades
+        gracefully.
+\end{itemize}
+
+\paragraph{Efficiency.}
+\begin{itemize}
+  \item Profiled the pipeline; optimized the actual bottleneck.
+  \item Compression (quantization/pruning/distillation) applied if needed, and
+        the compressed model's real-metric accuracy is verified.
+\end{itemize}
+
+\paragraph{Monitoring.}
+\begin{itemize}
+  \item Input drift, prediction drift, data quality, latency, and cost are
+        dashboarded with alerts.
+  \item A path exists to obtain ground-truth labels and compute live performance
+        despite label latency.
+  \item Feedback-loop and selection-bias risks are acknowledged.
+\end{itemize}
+
+\paragraph{Release and operations.}
+\begin{itemize}
+  \item CI tests code, data, and model (including behavioral and slice tests).
+  \item Rollout is progressive (shadow $\rightarrow$ canary $\rightarrow$ A/B
+        $\rightarrow$ full), never all-at-once.
+  \item Rollback is a fast, rehearsed configuration change.
+  \item Retraining is automated \emph{and re-validated}, promoting only if better.
+\end{itemize}
+
+\paragraph{Governance.}
+\begin{itemize}
+  \item Access control, encryption, and secret management are in place; PII is
+        minimized and handled lawfully.
+  \item A model card documents intended use, limitations, and subgroup
+        performance.
+  \item Regulatory obligations for the domain are identified and met, and the
+        system can be turned off.
+\end{itemize}
+
+\begin{keyidea}
+Shipping a model responsibly is less about a clever architecture and more about
+a chain of unglamorous guarantees: the data is what you think it is, the model is
+reproducible, the deployment is reversible, the behavior is monitored, and the
+whole thing is documented and accountable. Master that chain and you will ship
+models that survive contact with reality---which is the only kind that matter.
+\end{keyidea}
+

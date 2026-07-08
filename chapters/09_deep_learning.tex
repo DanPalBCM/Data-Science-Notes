@@ -1,0 +1,741 @@
+\chapter{Deep Learning Foundations}
+\label{ch:deeplearning}
+
+Deep learning is the branch of machine learning built on \emph{artificial neural networks} with many layers of learned representation. Its central premise is that complicated functions --- from pixels to object labels, from raw audio to transcripts, from token sequences to their continuations --- can be assembled by composing many simple, differentiable transformations, and that the parameters of those transformations can be fit by gradient descent on a suitable loss. What makes the field ``deep'' is depth of composition: rather than hand-engineering features and then applying a shallow model, we let the network learn a hierarchy of features, each layer building on the abstractions discovered by the layer below.
+
+This chapter develops the foundations from first principles. We begin with the perceptron and the multilayer perceptron (MLP), state the universal approximation theorem and explain why it does \emph{not} by itself justify deep learning, and then work carefully through the machinery that makes training possible: activation functions, backpropagation and reverse-mode automatic differentiation, loss functions, weight initialization, optimization, normalization, and regularization. We then survey the architectural families that dominate practice: convolutional networks for grids, recurrent networks for sequences, and the attention-based transformer that now underlies most large-scale systems. We close with self-supervised pretraining, generative modeling (autoencoders, VAEs, GANs, diffusion), and the practical craft of training networks that actually work.
+
+Throughout, we assume familiarity with linear algebra, multivariate calculus, and the probabilistic and optimization material developed in earlier chapters. Where a topic is treated fully elsewhere --- optimization algorithms in particular --- we give only what is needed here and point forward.
+
+\section{The Perceptron and Feedforward Networks}
+\label{sec:perceptron}
+
+\subsection{The Perceptron}
+
+The historical seed of neural networks is the \emph{perceptron}, a linear threshold unit. Given an input vector $\vect{x}\in\R^{d}$, a weight vector $\vect{w}\in\R^{d}$, and a bias $b\in\R$, the perceptron computes an affine combination and passes it through a hard threshold:
+\begin{equation}
+\hat{y} \;=\; \operatorname{sign}\!\big(\vect{w}^{\T}\vect{x} + b\big)
+\;=\;
+\begin{cases}
++1 & \text{if } \vect{w}^{\T}\vect{x}+b \ge 0,\\[2pt]
+-1 & \text{otherwise.}
+\end{cases}
+\end{equation}
+Geometrically, the equation $\vect{w}^{\T}\vect{x}+b=0$ defines a hyperplane in $\R^{d}$; the perceptron classifies points by which side of the hyperplane they fall on. The weight vector $\vect{w}$ is the normal to that hyperplane, and $b$ shifts it away from the origin.
+
+\begin{definition}[Perceptron learning rule]
+Given a labeled example $(\vect{x},y)$ with $y\in\{-1,+1\}$ and current parameters $(\vect{w},b)$, the perceptron makes a prediction $\hat{y}$; if $\hat{y}\ne y$ it updates
+\begin{equation}
+\vect{w} \leftarrow \vect{w} + \eta\, y\,\vect{x},
+\qquad
+b \leftarrow b + \eta\, y,
+\end{equation}
+for a learning rate $\eta>0$, and otherwise leaves the parameters unchanged.
+\end{definition}
+
+Rosenblatt's \emph{perceptron convergence theorem} guarantees that if the training data are linearly separable, this rule finds a separating hyperplane in finitely many updates. The limitation, famously emphasized by Minsky and Papert, is equally sharp: a single perceptron can represent \emph{only} linearly separable functions. The exclusive-or (XOR) function on two binary inputs is the canonical counterexample --- no line separates $\{(0,0),(1,1)\}$ from $\{(0,1),(1,0)\}$.
+
+\begin{keyidea}
+A single linear threshold unit is fundamentally limited to linear decision boundaries. The escape is not a cleverer learning rule but \emph{composition}: stacking units into layers, with nonlinearities in between, so that the network can carve up input space into arbitrarily complex regions. This is the idea behind the multilayer perceptron.
+\end{keyidea}
+
+\subsection{Multilayer Perceptrons}
+
+A \emph{multilayer perceptron} (MLP), or fully connected feedforward network, is a composition of alternating affine maps and elementwise nonlinearities. Write $\vect{a}^{(0)}=\vect{x}$ for the input. A network with $L$ layers computes, for $\ell=1,\dots,L$,
+\begin{align}
+\vect{z}^{(\ell)} &= \vect{W}^{(\ell)}\vect{a}^{(\ell-1)} + \vect{b}^{(\ell)}, \label{eq:mlp-preact}\\
+\vect{a}^{(\ell)} &= \phi^{(\ell)}\!\big(\vect{z}^{(\ell)}\big), \label{eq:mlp-act}
+\end{align}
+where $\vect{W}^{(\ell)}\in\R^{n_\ell\times n_{\ell-1}}$ is a weight matrix, $\vect{b}^{(\ell)}\in\R^{n_\ell}$ a bias, $\phi^{(\ell)}$ an activation function applied elementwise, $\vect{z}^{(\ell)}$ the \emph{pre-activations}, and $\vect{a}^{(\ell)}$ the \emph{activations} of layer $\ell$. The final layer's output $\vect{a}^{(L)}$ is the network's prediction (possibly after a task-specific output activation such as softmax). The layers $1,\dots,L-1$ are called \emph{hidden layers}; the quantities $n_\ell$ are the layer \emph{widths}.
+
+\begin{definition}[Feedforward network / MLP]
+A feedforward neural network is a function $f_{\theta}:\R^{n_0}\to\R^{n_L}$ defined by the recursion \eqref{eq:mlp-preact}--\eqref{eq:mlp-act}, parameterized by $\theta=\{\vect{W}^{(\ell)},\vect{b}^{(\ell)}\}_{\ell=1}^{L}$. It is ``feedforward'' because information flows in one direction, input to output, with no cycles in the computational graph.
+\end{definition}
+
+Two features are worth stressing. First, without the nonlinearities $\phi^{(\ell)}$ the composition of affine maps would itself be affine: $\vect{W}^{(2)}(\vect{W}^{(1)}\vect{x}+\vect{b}^{(1)})+\vect{b}^{(2)}$ is just another affine function of $\vect{x}$, so depth would buy nothing. Nonlinearity is what gives depth its power. Second, the parameters are shared in a structured way only through the layer structure; every hidden unit in layer $\ell$ connects to every unit in layer $\ell-1$, which is why these are called \emph{fully connected} layers.
+
+\subsection{Universal Approximation}
+
+How expressive is an MLP? The universal approximation theorem answers: with a single hidden layer of sufficient width, an MLP can approximate any continuous function on a compact set to arbitrary accuracy.
+
+\begin{theorem}[Universal approximation, informal]
+\label{thm:uat}
+Let $\phi:\R\to\R$ be a nonconstant, bounded, continuous function (e.g.\ the sigmoid), and let $K\subset\R^{d}$ be compact. For any continuous $g:K\to\R$ and any $\varepsilon>0$, there exist an integer $N$, weights $\vect{w}_i\in\R^{d}$, biases $b_i\in\R$, and coefficients $c_i\in\R$ such that
+\begin{equation}
+\Big|\, g(\vect{x}) - \sum_{i=1}^{N} c_i\,\phi\!\big(\vect{w}_i^{\T}\vect{x}+b_i\big)\,\Big| < \varepsilon
+\qquad\text{for all } \vect{x}\in K.
+\end{equation}
+\end{theorem}
+
+The result was established for sigmoidal activations by Cybenko (1989) and, for arbitrary nonpolynomial activations, by Hornik, Stinchcombe, and White and later Leshno et al. Modern versions cover ReLU networks as well.
+
+\begin{remark}[What the theorem does and does not say]
+The intuition is that each hidden unit $\phi(\vect{w}_i^{\T}\vect{x}+b_i)$ contributes a soft ``bump'' or step oriented in some direction; a weighted sum of enough such features can be shaped into any continuous surface, much as a Fourier series builds a function from sinusoids. But the theorem is purely an \emph{existence} statement. It says nothing about (i) how many units $N$ are needed --- the width may be astronomically large; (ii) whether gradient descent can \emph{find} the required weights; or (iii) whether the fitted function \emph{generalizes} beyond the data. Crucially, it does not explain why \emph{deep} networks are useful. That justification is separate: many functions of practical interest (compositional, hierarchical structure) can be represented by deep networks with exponentially fewer units than any shallow network requires. Depth is about efficiency of representation, not raw expressiveness.
+\end{remark}
+
+\begin{example}[Representing XOR with one hidden layer]
+XOR is not linearly separable, but a two-hidden-unit MLP solves it. Let the hidden units compute $h_1 = \phi(x_1 + x_2 - 0.5)$ (fires when at least one input is on) and $h_2 = \phi(x_1 + x_2 - 1.5)$ (fires when both are on), with $\phi$ a step/ReLU-like nonlinearity. Then $y = h_1 - h_2$ is high exactly when precisely one input is on. The hidden layer has transformed the inputs into a new representation in which the classes \emph{are} linearly separable --- the essence of what hidden layers do.
+\end{example}
+
+\section{Activation Functions}
+\label{sec:activations}
+
+The activation $\phi$ is the source of a network's nonlinearity. Its choice affects both expressiveness and, critically, the behavior of gradients during training. We survey the most important activations, their derivatives, and their failure modes.
+
+\subsection{Why Nonlinearity Is Essential}
+
+We repeat the point because it is foundational. If every $\phi^{(\ell)}$ were the identity, the network would collapse to a single affine map regardless of depth. Nonlinearities break this collapse, letting successive layers implement genuinely new transformations. A good activation is (i) nonlinear, (ii) differentiable almost everywhere (so gradients exist), and ideally (iii) cheap to compute and (iv) gradient-friendly, meaning it does not systematically shrink gradients toward zero.
+
+\subsection{Saturating Activations: Sigmoid and Tanh}
+
+The \emph{logistic sigmoid} squashes the real line into $(0,1)$:
+\begin{equation}
+\sigma(z) = \frac{1}{1+e^{-z}},
+\qquad
+\sigma'(z) = \sigma(z)\big(1-\sigma(z)\big).
+\end{equation}
+The \emph{hyperbolic tangent} maps into $(-1,1)$ and is a rescaled sigmoid:
+\begin{equation}
+\tanh(z) = \frac{e^{z}-e^{-z}}{e^{z}+e^{-z}} = 2\sigma(2z)-1,
+\qquad
+\tanh'(z) = 1 - \tanh^{2}(z).
+\end{equation}
+Both are smooth and historically dominant. Both \emph{saturate}: for large $\abs{z}$ the derivative approaches $0$. When many such units are stacked, the product of small derivatives along a deep path drives gradients toward zero --- the \emph{vanishing gradient} problem (Section~\ref{sec:vanishing}). Sigmoid has the additional defect of being non-zero-centered (its outputs are all positive), which biases the gradients of downstream weights to share a sign and slows learning. Tanh, being zero-centered, is usually preferable to sigmoid for hidden units, but ReLU-family activations have largely displaced both in hidden layers. Sigmoid remains standard for \emph{binary} output probabilities and inside gating mechanisms (LSTM/GRU gates); tanh remains common for bounded internal states.
+
+\subsection{ReLU and Its Variants}
+
+The \emph{rectified linear unit} is the workhorse of modern deep learning:
+\begin{equation}
+\operatorname{ReLU}(z) = \max(0,z),
+\qquad
+\operatorname{ReLU}'(z) = \begin{cases} 1 & z>0,\\ 0 & z<0,\end{cases}
+\end{equation}
+(with the subgradient at $z=0$ conventionally set to $0$ or $1$). ReLU is cheap, does not saturate for $z>0$ (its gradient is exactly $1$ there, which greatly mitigates vanishing gradients), and induces sparse activations. These properties made training deep networks practical.
+
+\begin{remark}[Dead ReLUs]
+ReLU's gradient is exactly zero for all $z<0$. If a unit's pre-activation is pushed negative for essentially every input --- often because of a large negative bias induced by a too-aggressive gradient step --- then the unit outputs $0$ and receives \emph{zero} gradient forever after. It is effectively dead and can never recover. A network can lose a substantial fraction of its capacity this way, especially with high learning rates. This ``dying ReLU'' problem motivates the leaky variants below and careful initialization/learning-rate choices.
+\end{remark}
+
+\emph{Leaky ReLU} gives a small nonzero slope $\alpha$ (e.g.\ $0.01$) on the negative side so gradients never fully vanish:
+\begin{equation}
+\operatorname{LeakyReLU}(z) = \max(\alpha z, z) =
+\begin{cases} z & z\ge 0,\\ \alpha z & z<0.\end{cases}
+\end{equation}
+\emph{Parametric ReLU (PReLU)} makes $\alpha$ a learned parameter (per channel), so the network chooses the negative slope. \emph{Exponential linear unit (ELU)} smooths the negative branch and pushes mean activations toward zero:
+\begin{equation}
+\operatorname{ELU}(z) =
+\begin{cases} z & z\ge 0,\\ \alpha\,(e^{z}-1) & z<0,\end{cases}
+\end{equation}
+which is differentiable and saturates gently to $-\alpha$ for very negative $z$, giving robustness to noise.
+
+\subsection{Smooth Modern Activations: GELU and Swish/SiLU}
+
+Two smooth activations dominate current large-scale models. The \emph{Gaussian error linear unit} (GELU) weights the input by the probability that a standard normal is below it:
+\begin{equation}
+\operatorname{GELU}(z) = z\,\Phi(z),
+\qquad \Phi(z)=\Prob(Z\le z),\; Z\sim\mathcal{N}(0,1),
+\end{equation}
+often approximated by $0.5\,z\big(1+\tanh[\sqrt{2/\pi}\,(z+0.044715 z^{3})]\big)$. The \emph{sigmoid-weighted linear unit}, called SiLU or Swish, is
+\begin{equation}
+\operatorname{Swish}(z) = z\,\sigma(\beta z),
+\end{equation}
+with $\beta=1$ giving SiLU. Both are smooth, non-monotonic (they dip slightly below zero for small negative inputs), and behave like a soft, self-gated ReLU. Their smoothness yields well-behaved gradients and they empirically outperform ReLU in transformers and many vision models. GELU is the default in most transformer architectures.
+
+\begin{keyidea}
+For hidden layers, default to a ReLU-family activation. Plain ReLU is a strong, cheap baseline; GELU or SiLU/Swish are the smooth modern choices used in transformers. Reserve sigmoid for binary output probabilities and gates, tanh for bounded internal states, and match the \emph{output} activation to the task (Section~\ref{sec:losses}).
+\end{keyidea}
+
+\section{Backpropagation and Automatic Differentiation}
+\label{sec:backprop}
+
+Training a network means minimizing a loss $\mathcal{L}(\theta)$ by gradient descent, which requires $\nabla_{\theta}\mathcal{L}$. For a network with millions of parameters, computing these derivatives efficiently is the algorithmic heart of deep learning. \emph{Backpropagation} is the application of the chain rule to the computational graph, organized so that all partial derivatives are obtained in a single backward sweep.
+
+\subsection{The Computational Graph}
+
+Any composition of differentiable operations can be drawn as a directed acyclic graph (DAG) whose nodes are intermediate values and whose edges record dependencies. The forward pass evaluates nodes in topological order. The key insight is that the same intermediate quantities appearing in many derivative expressions can be computed once and reused --- exactly what naive symbolic differentiation fails to do.
+
+\begin{definition}[Reverse-mode automatic differentiation]
+Reverse-mode autodiff computes the gradient of a scalar output with respect to all inputs by (i) a forward pass that evaluates and caches every intermediate value, followed by (ii) a backward pass that propagates the derivative of the output --- the \emph{adjoint} $\bar{v}=\partial\mathcal{L}/\partial v$ of each node $v$ --- from outputs to inputs, applying the chain rule locally at each node. Its cost is a small constant multiple of the cost of the forward pass, \emph{independent} of the number of inputs.
+\end{definition}
+
+This cost profile is why reverse mode (not forward mode) is used in deep learning: we have one scalar loss and enormously many parameters, precisely the regime reverse mode handles in one sweep. Backpropagation is reverse-mode autodiff specialized to layered networks.
+
+\subsection{The Chain Rule in Vector Form}
+
+For a composition $\mathcal{L} = g\circ f$ with $f:\R^{n}\to\R^{m}$, the chain rule reads
+\begin{equation}
+\frac{\partial \mathcal{L}}{\partial \vect{x}} = \Big(\frac{\partial f}{\partial \vect{x}}\Big)^{\!\T}\frac{\partial \mathcal{L}}{\partial \vect{y}},
+\end{equation}
+where $\partial f/\partial\vect{x}\in\R^{m\times n}$ is the \emph{Jacobian} of $f$ and $\vect{y}=f(\vect{x})$. In reverse mode we never form full Jacobians; we compute \emph{Jacobian--vector products} (in the transposed, ``vector--Jacobian'' direction). Given the adjoint $\bar{\vect{y}}=\partial\mathcal{L}/\partial\vect{y}$ of a node's output, each operation knows how to turn it into the adjoint of its inputs.
+
+\begin{example}[Local backward rules]
+For the three operations that make up an MLP layer:
+\begin{itemize}
+\item \textbf{Affine} $\vect{z}=\vect{W}\vect{a}+\vect{b}$: given $\bar{\vect{z}}$, we get $\bar{\vect{a}}=\vect{W}^{\T}\bar{\vect{z}}$, $\bar{\vect{W}}=\bar{\vect{z}}\,\vect{a}^{\T}$, and $\bar{\vect{b}}=\bar{\vect{z}}$.
+\item \textbf{Elementwise activation} $\vect{a}=\phi(\vect{z})$: given $\bar{\vect{a}}$, we get $\bar{\vect{z}}=\bar{\vect{a}}\odot\phi'(\vect{z})$, where $\odot$ is the Hadamard (elementwise) product.
+\item \textbf{Sum/loss node}: the loss returns its own gradient with respect to the prediction as the initial adjoint.
+\end{itemize}
+\end{example}
+
+\subsection{Backpropagation for an MLP}
+
+Consider a network defined by \eqref{eq:mlp-preact}--\eqref{eq:mlp-act} with a scalar loss $\mathcal{L}$. Define the pre-activation adjoint
+\begin{equation}
+\vect{\delta}^{(\ell)} \;\equiv\; \frac{\partial \mathcal{L}}{\partial \vect{z}^{(\ell)}}.
+\end{equation}
+The backward recursion is derived by applying the chain rule layer by layer. At the output layer, $\vect{\delta}^{(L)} = \frac{\partial\mathcal{L}}{\partial\vect{a}^{(L)}}\odot\phi'\!\big(\vect{z}^{(L)}\big)$. For hidden layers, since $\vect{z}^{(\ell+1)}=\vect{W}^{(\ell+1)}\vect{a}^{(\ell)}+\vect{b}^{(\ell+1)}$ and $\vect{a}^{(\ell)}=\phi(\vect{z}^{(\ell)})$,
+\begin{equation}
+\boxed{\;\vect{\delta}^{(\ell)} = \Big(\big(\vect{W}^{(\ell+1)}\big)^{\T}\vect{\delta}^{(\ell+1)}\Big)\odot \phi'\!\big(\vect{z}^{(\ell)}\big).\;}
+\label{eq:bp-delta}
+\end{equation}
+The parameter gradients then follow immediately:
+\begin{equation}
+\frac{\partial \mathcal{L}}{\partial \vect{W}^{(\ell)}} = \vect{\delta}^{(\ell)}\,\big(\vect{a}^{(\ell-1)}\big)^{\T},
+\qquad
+\frac{\partial \mathcal{L}}{\partial \vect{b}^{(\ell)}} = \vect{\delta}^{(\ell)}.
+\label{eq:bp-grads}
+\end{equation}
+
+\begin{keyidea}
+Backpropagation is two sweeps over the same graph. The \emph{forward pass} computes and caches $\vect{z}^{(\ell)},\vect{a}^{(\ell)}$; the \emph{backward pass} propagates $\vect{\delta}^{(\ell)}$ from output to input via \eqref{eq:bp-delta}, reading off parameter gradients \eqref{eq:bp-grads} along the way. The transpose weight matrix $(\vect{W}^{(\ell+1)})^{\T}$ appearing in the backward pass is exactly the vector--Jacobian product for the affine layer.
+\end{keyidea}
+
+\subsection{A Fully Worked Derivation}
+
+Let us make this concrete with a tiny regression network: one input $x\in\R$, one hidden unit with tanh activation, one linear output, and squared-error loss on a single example $(x,y)$. The parameters are $w_1,b_1$ (hidden) and $w_2,b_2$ (output).
+
+\paragraph{Forward pass.}
+\begin{align}
+z_1 &= w_1 x + b_1, & a_1 &= \tanh(z_1),\\
+z_2 &= w_2 a_1 + b_2, & \hat{y} &= z_2 \quad(\text{linear output}),\\
+\mathcal{L} &= \tfrac{1}{2}(\hat{y}-y)^2. & &
+\end{align}
+
+\paragraph{Backward pass.} Differentiate step by step:
+\begin{align}
+\frac{\partial \mathcal{L}}{\partial \hat{y}} &= \hat{y}-y \;\equiv\; \delta_2,\\
+\frac{\partial \mathcal{L}}{\partial w_2} &= \delta_2\,a_1, &
+\frac{\partial \mathcal{L}}{\partial b_2} &= \delta_2,\\
+\frac{\partial \mathcal{L}}{\partial a_1} &= \delta_2\, w_2, &
+\delta_1 &= \frac{\partial\mathcal{L}}{\partial z_1} = \delta_2\, w_2\,\big(1-\tanh^2(z_1)\big),\\
+\frac{\partial \mathcal{L}}{\partial w_1} &= \delta_1\, x, &
+\frac{\partial \mathcal{L}}{\partial b_1} &= \delta_1.
+\end{align}
+Notice how $\delta_2$ is computed once and reused in every downstream gradient, and how $\delta_1$ inherits from $\delta_2$ multiplied by the local Jacobian factor $w_2(1-\tanh^2 z_1)$. This reuse is precisely what makes backprop efficient; a symbolic expansion of $\partial\mathcal{L}/\partial w_1$ would redundantly recompute the shared subexpressions.
+
+\begin{remark}[Gradient checking]
+Because backprop is subtle to implement, a standard sanity check compares the analytic gradient against a finite-difference estimate: $\partial\mathcal{L}/\partial\theta_i \approx \big(\mathcal{L}(\theta+\epsilon e_i)-\mathcal{L}(\theta-\epsilon e_i)\big)/(2\epsilon)$ for a small $\epsilon$ (e.g.\ $10^{-5}$). Agreement to several digits (using relative error) confirms correctness. Modern frameworks (PyTorch, JAX, TensorFlow) implement reverse-mode autodiff generically, so hand-derived backprop is mostly pedagogical --- but understanding it is essential for debugging.
+\end{remark}
+
+\section{Loss Functions}
+\label{sec:losses}
+
+The loss $\mathcal{L}$ encodes what ``good'' means. Choosing it well --- and pairing it with the right output activation --- is as important as the architecture. Most losses are (negative log-)likelihoods under an assumed output distribution, which is why the pairings below are principled rather than arbitrary.
+
+\subsection{Regression Losses: MSE and MAE}
+
+\emph{Mean squared error} penalizes the squared residual:
+\begin{equation}
+\mathcal{L}_{\mathrm{MSE}} = \frac{1}{n}\sum_{i=1}^{n}\big(\hat{y}_i - y_i\big)^2.
+\end{equation}
+It is the negative log-likelihood of a Gaussian with fixed variance, giving the mean as its optimum. Its gradient scales with the residual, so large errors dominate --- good for emphasizing outliers, bad if outliers are noise. \emph{Mean absolute error}
+\begin{equation}
+\mathcal{L}_{\mathrm{MAE}} = \frac{1}{n}\sum_{i=1}^{n}\abs{\hat{y}_i - y_i}
+\end{equation}
+corresponds to a Laplace likelihood, is optimized by the median, and is robust to outliers, but its gradient is constant in magnitude (and undefined at zero), which can hinder fine convergence. The \emph{Huber loss} interpolates: quadratic near zero, linear in the tails. For regression, the output layer is typically linear (no squashing activation).
+
+\subsection{Classification Losses: Cross-Entropy}
+
+For classification we output a probability distribution and minimize the \emph{cross-entropy} between it and the (one-hot) target, equivalently the negative log-likelihood.
+
+\paragraph{Binary case.} With a single sigmoid output $\hat{p}=\sigma(z)\in(0,1)$ and label $y\in\{0,1\}$:
+\begin{equation}
+\mathcal{L}_{\mathrm{BCE}} = -\big[\,y\log\hat{p} + (1-y)\log(1-\hat{p})\,\big].
+\end{equation}
+A beautiful simplification arises: the gradient with respect to the pre-activation $z$ is exactly $\partial\mathcal{L}/\partial z = \hat{p}-y$. The sigmoid's derivative and the log cancel, giving a clean, non-saturating signal --- one reason sigmoid + BCE is the standard binary pairing (whereas sigmoid + MSE suffers from vanishing gradients when the unit saturates while wrong).
+
+\paragraph{Categorical case.} With $K$ classes, the \emph{softmax} converts logits $\vect{z}\in\R^{K}$ into a distribution,
+\begin{equation}
+\operatorname{softmax}(\vect{z})_k = \frac{e^{z_k}}{\sum_{j=1}^{K} e^{z_j}},
+\end{equation}
+and the categorical cross-entropy for one-hot target $\vect{y}$ is
+\begin{equation}
+\mathcal{L}_{\mathrm{CE}} = -\sum_{k=1}^{K} y_k \log \hat{p}_k,
+\qquad \hat{\vect{p}}=\operatorname{softmax}(\vect{z}).
+\end{equation}
+Again the gradient with respect to the logits is the clean $\partial\mathcal{L}/\partial\vect{z} = \hat{\vect{p}}-\vect{y}$.
+
+\begin{remark}[Numerical stability]
+Compute softmax by first subtracting $\max_j z_j$ from every logit (this leaves the result unchanged but prevents overflow of $e^{z_j}$), and fuse the softmax with the cross-entropy (the log-sum-exp trick) rather than computing them separately. Frameworks provide a combined ``cross-entropy with logits'' loss for exactly this reason.
+\end{remark}
+
+\subsection{Hinge Loss}
+
+The \emph{hinge loss} underlies support vector machines and margin-based classifiers. For binary labels $y\in\{-1,+1\}$ and raw score $z$,
+\begin{equation}
+\mathcal{L}_{\mathrm{hinge}} = \max\!\big(0,\; 1 - y\,z\big).
+\end{equation}
+It is zero once the example is correctly classified with margin at least $1$, and grows linearly otherwise. Unlike cross-entropy it does not produce calibrated probabilities but directly enforces a margin. It is less common in deep networks than cross-entropy but appears in some ranking and metric-learning settings.
+
+\subsection{KL Divergence}
+
+The \emph{Kullback--Leibler divergence} measures how one distribution $q$ differs from a reference $p$:
+\begin{equation}
+\KL(p\,\|\,q) = \sum_{k} p_k \log\frac{p_k}{q_k} \;=\; \underbrace{-\sum_k p_k\log q_k}_{\text{cross-entropy}} - \underbrace{\Big(-\sum_k p_k \log p_k\Big)}_{\text{entropy of }p}.
+\end{equation}
+When the target $p$ is fixed, its entropy is constant, so minimizing KL is equivalent to minimizing cross-entropy --- which is why the two coincide for hard labels. KL appears explicitly when the target is itself a soft distribution: in knowledge distillation (matching a teacher's softened outputs), in variational inference and the VAE objective (Section~\ref{sec:vae}), and in policy-optimization regularizers.
+
+\begin{keyidea}[Matching loss to task and output]
+\emph{Regression} $\to$ linear output, MSE (or MAE/Huber for robustness). \emph{Binary classification} $\to$ one sigmoid output, binary cross-entropy. \emph{Multiclass (one label)} $\to$ softmax output, categorical cross-entropy. \emph{Multilabel (independent labels)} $\to$ per-class sigmoid, per-class BCE. \emph{Distribution matching / distillation} $\to$ KL. The recurring principle: derive the loss as the negative log-likelihood of the assumed output distribution, and the output activation is whatever maps unconstrained logits onto that distribution's parameters.
+\end{keyidea}
+
+\section{Weight Initialization}
+\label{sec:init}
+
+Before training, weights must be set to \emph{something}. This seemingly minor choice is decisive: a poor initialization can make a deep network untrainable, either by vanishing or exploding the signal as it propagates through layers.
+
+\subsection{Why Initialization Matters}
+
+Two symmetry and scale considerations dominate. First, if all weights in a layer are identical (e.g.\ all zero), then all units in that layer compute the same thing and receive the same gradient forever --- they never differentiate. This \emph{symmetry} must be broken by random initialization. Second, and more subtly, consider the variance of activations as they flow forward (and gradients as they flow backward). If each layer tends to multiply the signal's variance by a factor $>1$, activations explode over $L$ layers; if $<1$, they vanish. We want the initialization to keep variance roughly constant across layers.
+
+\subsection{Xavier/Glorot Initialization}
+
+Suppose a layer has $n_{\mathrm{in}}$ inputs and $n_{\mathrm{out}}$ outputs, weights drawn i.i.d.\ with mean zero and variance $s^2$, and inputs with unit variance and mean zero. Then $\Var(z_j)=n_{\mathrm{in}} s^2 \Var(a)$. To preserve variance forward we want $n_{\mathrm{in}} s^2 = 1$; to preserve gradient variance backward we want $n_{\mathrm{out}} s^2 = 1$. Glorot and Bengio compromise:
+\begin{equation}
+s^2 = \frac{2}{n_{\mathrm{in}}+n_{\mathrm{out}}}
+\qquad(\text{Xavier/Glorot}).
+\end{equation}
+This derivation implicitly assumes a linear or symmetric activation around zero (like tanh), for which it works well.
+
+\subsection{He Initialization}
+
+ReLU zeroes out roughly half of its inputs, halving the variance passed forward. To compensate, He et al.\ double the variance:
+\begin{equation}
+s^2 = \frac{2}{n_{\mathrm{in}}}
+\qquad(\text{He / Kaiming, for ReLU-family}).
+\end{equation}
+This is the default for ReLU and its variants and is what makes very deep rectified networks trainable. Both Xavier and He come in uniform and normal flavors; the variance is what matters.
+
+\subsection{Orthogonal Initialization}
+
+For a weight matrix, initializing it to a (scaled) \emph{orthogonal} matrix --- one satisfying $\vect{W}^{\T}\vect{W}=\vect{I}$ --- preserves the norm of vectors it multiplies exactly, giving ideal signal propagation. Orthogonal initialization is especially valuable in recurrent networks, where the same matrix is applied many times and small deviations from norm preservation compound catastrophically.
+
+\begin{keyidea}
+Use \emph{He} initialization with ReLU-family activations and \emph{Xavier/Glorot} with tanh/sigmoid. Never initialize all weights identically (symmetry never breaks). Biases are usually initialized to zero. Modern normalization layers (Section~\ref{sec:norm}) reduce sensitivity to initialization but do not eliminate it.
+\end{keyidea}
+
+\section{Optimization in Deep Learning}
+\label{sec:dl-optim}
+
+Optimization algorithms are treated in depth in the optimization chapter; here we recall only what matters for training networks in practice. The objective is nonconvex, high-dimensional, and evaluated on enormous datasets, so we optimize stochastically.
+
+\emph{Stochastic gradient descent} (SGD) estimates the gradient on a random \emph{minibatch} of examples rather than the full dataset:
+\begin{equation}
+\theta \leftarrow \theta - \eta\,\nabla_{\theta}\mathcal{L}_{\mathrm{batch}}(\theta).
+\end{equation}
+The minibatch (typically $32$--$4096$ examples) trades gradient noise against throughput; the noise itself acts as a mild regularizer and helps escape sharp minima. \emph{Momentum} accumulates a velocity $\vect{v}\leftarrow \mu\vect{v}+\nabla\mathcal{L}$, then steps $\theta\leftarrow\theta-\eta\vect{v}$, damping oscillations across ravines and accelerating along consistent directions.
+
+\emph{Adam} combines momentum with per-parameter adaptive scaling using running estimates of the first and second moments of the gradient:
+\begin{align}
+\vect{m} &\leftarrow \beta_1\vect{m}+(1-\beta_1)\vect{g}, &
+\vect{v} &\leftarrow \beta_2\vect{v}+(1-\beta_2)\vect{g}^2,\\
+\hat{\vect{m}} &= \vect{m}/(1-\beta_1^{t}), &
+\hat{\vect{v}} &= \vect{v}/(1-\beta_2^{t}),\\
+\theta &\leftarrow \theta - \eta\,\hat{\vect{m}}/(\sqrt{\hat{\vect{v}}}+\varepsilon). & &
+\end{align}
+Adam (typically $\beta_1=0.9$, $\beta_2=0.999$) is the default for transformers and most non-vision work; its decoupled-weight-decay variant \emph{AdamW} is preferred when weight decay is used. Well-tuned SGD with momentum still tends to generalize slightly better on convolutional vision models. A \emph{learning-rate schedule} --- warmup followed by cosine or step decay --- is nearly always used; the learning rate is the single most important hyperparameter. See the optimization chapter for convergence theory and second-order methods.
+
+\section{Normalization Layers}
+\label{sec:norm}
+
+Normalization layers standardize intermediate activations, dramatically stabilizing and accelerating training of deep networks. They differ in \emph{which axes} they normalize over.
+
+\subsection{Batch Normalization}
+
+\emph{Batch normalization} (BatchNorm) normalizes each feature across the minibatch. For a feature with minibatch values $\{z_i\}_{i=1}^{m}$:
+\begin{equation}
+\mu_B = \frac{1}{m}\sum_{i} z_i,\quad
+\sigma_B^2 = \frac{1}{m}\sum_i (z_i-\mu_B)^2,\quad
+\hat{z}_i = \frac{z_i-\mu_B}{\sqrt{\sigma_B^2+\varepsilon}},\quad
+y_i = \gamma\hat{z}_i+\beta,
+\end{equation}
+where $\gamma,\beta$ are learned scale and shift parameters (so the layer can undo the normalization if that is optimal). The normalization is fully differentiable and is backpropagated through.
+
+\begin{remark}[Train versus inference]
+At \emph{training} time BatchNorm uses the current minibatch's statistics $\mu_B,\sigma_B^2$. At \emph{inference} time there may be no batch (or we want deterministic outputs), so it uses fixed \emph{running averages} of the mean and variance accumulated during training. This train/inference discrepancy is a classic source of bugs: forgetting to switch the model to evaluation mode leaves BatchNorm computing statistics on test batches, corrupting predictions. BatchNorm also behaves poorly with very small batches (noisy statistics) and couples examples within a batch, which is awkward for some tasks.
+\end{remark}
+
+\begin{keyidea}[Why normalization helps]
+Originally motivated as reducing ``internal covariate shift'' (the drift of layer input distributions during training), the more durable explanations are that normalization \emph{smooths the loss landscape} (making gradients more predictable and permitting larger learning rates), \emph{decouples} the scale of a layer's weights from its output scale, and provides mild regularization via minibatch noise. The net effect is faster, more robust training and reduced sensitivity to initialization and learning rate.
+\end{keyidea}
+
+\subsection{Layer, Group, Instance Norm, and RMSNorm}
+
+\emph{Layer normalization} (LayerNorm) normalizes across the \emph{features} of a single example, independent of other examples in the batch. This removes the batch dependence entirely, making it ideal for variable-length sequences and small batches --- which is why it, not BatchNorm, is standard in transformers and RNNs. \emph{Instance normalization} normalizes each channel of each example separately (over spatial dimensions), useful in style transfer. \emph{Group normalization} splits channels into groups and normalizes within each group per example, interpolating between layer norm (one group) and instance norm (one channel per group); it is a strong batch-independent choice for vision with small batches.
+
+\emph{RMSNorm} simplifies LayerNorm by dropping the mean-centering and normalizing only by the root-mean-square:
+\begin{equation}
+\operatorname{RMSNorm}(\vect{z}) = \frac{\vect{z}}{\sqrt{\frac{1}{d}\sum_{j} z_j^2 + \varepsilon}}\odot\vect{\gamma}.
+\end{equation}
+It is cheaper (no mean, no shift) and works as well as LayerNorm in practice, so it is used in many recent large language models. The unifying view: all these layers standardize activations; they differ only in the set of coordinates over which mean/variance are pooled.
+
+\section{Regularization for Neural Networks}
+\label{sec:nn-regularization}
+
+Deep networks are heavily over-parameterized and can memorize training data, so controlling overfitting is essential. Regularization techniques constrain the effective capacity or inject noise so the model learns robust, generalizable structure.
+
+\subsection{Weight Decay and \texorpdfstring{$L_2$}{L2}}
+
+Adding $\tfrac{\lambda}{2}\norm{\theta}^2$ to the loss penalizes large weights, biasing toward simpler (smoother) functions; this is \emph{$L_2$ regularization}. Its gradient contributes $\lambda\theta$ to each update, shrinking weights toward zero --- hence \emph{weight decay}. With adaptive optimizers the two are not identical: AdamW applies decay directly to the weights rather than through the adaptive-gradient path, which is the correct and now-standard formulation.
+
+\subsection{Dropout}
+
+\emph{Dropout} randomly zeroes each activation independently with probability $p$ during training, rescaling the survivors by $1/(1-p)$ so the expected activation is unchanged (\emph{inverted dropout}). At inference dropout is turned off. It prevents co-adaptation of units --- no unit can rely on any specific other unit being present --- and can be interpreted as training an ensemble of exponentially many subnetworks with shared weights, averaged at test time. Typical rates are $0.1$--$0.5$. Note that dropout and BatchNorm interact awkwardly and are often not combined.
+
+\subsection{Early Stopping}
+
+\emph{Early stopping} monitors validation loss and halts training when it stops improving (with some patience), keeping the checkpoint with the best validation performance. It is simple, effective, and can be viewed as an implicit regularizer that limits how far the weights travel from their initialization.
+
+\subsection{Data Augmentation}
+
+\emph{Data augmentation} enlarges the effective training set by applying label-preserving transformations: for images, random crops, flips, rotations, color jitter, cutout, mixup, and CutMix; for audio, time/frequency masking (SpecAugment); for text, synonym replacement or back-translation. Augmentation encodes invariances we know the task should respect and is often the single most effective regularizer for vision.
+
+\subsection{Label Smoothing}
+
+\emph{Label smoothing} replaces the hard one-hot target with a softened distribution that puts $1-\alpha$ on the true class and spreads $\alpha$ uniformly over the rest. This discourages the network from becoming over-confident (driving logits to $\pm\infty$), improves calibration, and slightly regularizes. A typical value is $\alpha=0.1$.
+
+\subsection{Stochastic Depth}
+
+\emph{Stochastic depth} randomly drops entire residual blocks during training (replacing them with the identity), which shortens the effective network stochastically, regularizes, and speeds training of very deep residual networks. At inference all blocks are kept, scaled by their survival probability. It is the block-level analogue of dropout and is common in deep vision transformers and ResNets.
+
+\begin{keyidea}
+Regularizers are complementary and usually combined: weight decay + data augmentation form the backbone; dropout and label smoothing add noise; early stopping caps optimization; stochastic depth targets very deep models. The right amount is found by watching the train/validation gap (Section~\ref{sec:practical}).
+\end{keyidea}
+
+\section{Vanishing/Exploding Gradients and Residual Connections}
+\label{sec:vanishing}
+
+\subsection{The Problem}
+
+Recall the backward recursion \eqref{eq:bp-delta}: the gradient at layer $\ell$ is the gradient at layer $\ell+1$ multiplied by $(\vect{W}^{(\ell+1)})^{\T}$ and the local activation derivative. Composing this over $L$ layers multiplies many such factors. If the typical factor has magnitude $<1$ (as with saturating activations, whose derivatives are $\le 1$ and often much smaller), the gradient shrinks \emph{exponentially} in depth: early layers barely learn. This is the \emph{vanishing gradient} problem. If the typical factor exceeds $1$ (large weights), gradients \emph{explode}, producing numerical overflow and divergent updates.
+
+\begin{remark}
+More precisely, the gradient norm scales roughly like the product of the layer Jacobians' singular values along the path. Keeping this product near $1$ --- via careful initialization (Section~\ref{sec:init}), non-saturating activations (ReLU family), normalization layers, and the architectural fixes below --- is the throughline of making deep networks trainable.
+\end{remark}
+
+\subsection{Residual Connections}
+
+The decisive architectural innovation is the \emph{residual connection} (ResNet, He et al.\ 2016). Instead of a block computing a new representation $\vect{a}^{(\ell)}=F(\vect{a}^{(\ell-1)})$, it computes a \emph{residual} added to its input:
+\begin{equation}
+\vect{a}^{(\ell)} = \vect{a}^{(\ell-1)} + F\!\big(\vect{a}^{(\ell-1)}\big).
+\end{equation}
+The gradient then flows as
+\begin{equation}
+\frac{\partial \vect{a}^{(\ell)}}{\partial \vect{a}^{(\ell-1)}} = \vect{I} + \frac{\partial F}{\partial \vect{a}^{(\ell-1)}},
+\end{equation}
+so there is always an \emph{identity path} ($\vect{I}$) through which gradients travel undiminished, regardless of what $F$ does. This lets networks reach hundreds or thousands of layers. The learning problem also becomes easier: it is simpler to learn a small residual (a perturbation of the identity) than a full transformation from scratch. \emph{Skip connections} more generally --- as in U-Nets and DenseNets --- route information (and gradients) across non-adjacent layers, and are now a near-universal design element, including inside every transformer block.
+
+\subsection{Gradient Clipping}
+
+To guard against exploding gradients, \emph{gradient clipping} rescales the gradient whenever its norm exceeds a threshold $\tau$:
+\begin{equation}
+\vect{g} \leftarrow \vect{g}\cdot\min\!\Big(1,\;\frac{\tau}{\norm{\vect{g}}}\Big).
+\end{equation}
+This caps the step size without changing the gradient's direction. It is standard practice in recurrent networks and transformer training, where occasional large gradients can otherwise destabilize the run.
+
+\section{Convolutional Neural Networks}
+\label{sec:cnn}
+
+Fully connected layers ignore the structure of grid-like data such as images: they treat every pixel independently and require a weight per input--output pair, which is both statistically wasteful and computationally infeasible at image scale. \emph{Convolutional neural networks} (CNNs) exploit spatial structure through local connectivity and weight sharing.
+
+\subsection{The Convolution Operation}
+
+A convolutional layer slides a small \emph{filter} (kernel) over the input, computing a dot product at each location to produce a \emph{feature map}. For a 2D input $\vect{X}$ and $k\times k$ kernel $\vect{K}$, the (cross-correlation, as implemented) output is
+\begin{equation}
+(\vect{X}*\vect{K})_{i,j} = \sum_{u=0}^{k-1}\sum_{v=0}^{k-1} X_{i+u,\,j+v}\,K_{u,v} \;+\; b.
+\end{equation}
+A layer has many filters, each producing one output channel; each filter also spans all input channels. The same filter weights are applied at every spatial position.
+
+\begin{keyidea}[Parameter sharing and equivariance]
+Because a filter's weights are reused at every location, a convolutional layer has far fewer parameters than a fully connected one (independent of image size), and it is \emph{translation equivariant}: shifting the input shifts the feature map correspondingly. This is the right inductive bias for images, where a useful feature (an edge, a texture) is useful wherever it appears. Local connectivity plus weight sharing are the two ideas that make CNNs efficient and effective.
+\end{keyidea}
+
+\subsection{Stride, Padding, and Output Size}
+
+\emph{Stride} $s$ is the step size of the sliding window; $s>1$ downsamples. \emph{Padding} $p$ adds border pixels (usually zeros) so the output can retain the input's spatial size (``same'' padding) rather than shrinking (``valid''). For input size $W$, the output spatial size is
+\begin{equation}
+W_{\mathrm{out}} = \left\lfloor \frac{W - k + 2p}{s}\right\rfloor + 1.
+\end{equation}
+
+\subsection{Pooling and Receptive Field}
+
+\emph{Pooling} layers downsample feature maps by summarizing local regions: \emph{max pooling} takes the maximum in each window (retaining the strongest activation), \emph{average pooling} the mean. Pooling reduces spatial resolution and computation and confers a degree of local translation invariance. The \emph{receptive field} of a unit is the region of the original input that can influence it; stacking convolutions and pooling grows the receptive field with depth, so deep units ``see'' large portions of the image and can represent large-scale structure. \emph{Global average pooling} over the final feature map is a common, parameter-free way to reduce to a vector before classification.
+
+\subsection{Classic Architectures}
+
+\begin{itemize}
+\item \textbf{LeNet-5} (LeCun, 1998): the pioneering CNN for handwritten-digit recognition; alternating convolution and pooling followed by fully connected layers.
+\item \textbf{AlexNet} (2012): deeper and wider, trained on GPUs with ReLU and dropout; its decisive ImageNet win launched the deep learning era.
+\item \textbf{VGG} (2014): showed that stacking many small $3\times3$ convolutions yields large effective receptive fields with fewer parameters; simple, uniform, very deep for its time.
+\item \textbf{ResNet} (2015): introduced residual connections (Section~\ref{sec:vanishing}), enabling networks of $50$--$152$+ layers and effectively solving the degradation problem of very deep plain networks. ResNets remain a standard backbone.
+\end{itemize}
+Later developments (Inception, DenseNet, EfficientNet, ConvNeXt) refine these ideas, and Vision Transformers (Section~\ref{sec:transformers}) now compete with or exceed CNNs at scale, though CNNs retain advantages in data efficiency and inductive bias.
+
+\section{Recurrent Neural Networks}
+\label{sec:rnn}
+
+Sequences --- text, speech, time series --- have variable length and temporal dependencies. \emph{Recurrent neural networks} (RNNs) process a sequence one step at a time, maintaining a hidden state that summarizes the past.
+
+\subsection{The Vanilla RNN}
+
+Given inputs $\vect{x}_1,\dots,\vect{x}_T$, a simple RNN updates a hidden state $\vect{h}_t$ by applying the \emph{same} weights at every step:
+\begin{equation}
+\vect{h}_t = \tanh\!\big(\vect{W}_{hh}\vect{h}_{t-1} + \vect{W}_{xh}\vect{x}_t + \vect{b}_h\big),
+\qquad
+\vect{y}_t = \vect{W}_{hy}\vect{h}_t + \vect{b}_y.
+\end{equation}
+Weight sharing across time is the sequential analogue of the CNN's spatial weight sharing, letting one model handle sequences of any length.
+
+\subsection{Backpropagation Through Time}
+
+Training unrolls the recurrence into a deep feedforward graph --- one layer per time step --- and applies backpropagation, called \emph{backpropagation through time} (BPTT). The gradient of the loss with respect to $\vect{h}_t$ accumulates contributions from all future steps, involving repeated multiplication by $\vect{W}_{hh}^{\T}$ (and $\tanh'$).
+
+\begin{remark}[Vanishing gradients over time]
+Because the same matrix $\vect{W}_{hh}$ is multiplied $T$ times, the gradient scales roughly as the $T$-th power of that matrix's dominant singular value. If it is below $1$ the gradient vanishes over long ranges (the network cannot learn dependencies more than a few steps apart); if above $1$ it explodes. Long sequences make this worse than in feedforward nets. \emph{Truncated BPTT} (backpropagating only $k$ steps) and gradient clipping mitigate the practical symptoms, but the fundamental fix is a better cell.
+\end{remark}
+
+\subsection{LSTM}
+
+The \emph{long short-term memory} (LSTM) cell (Hochreiter \& Schmidhuber, 1997) adds a \emph{cell state} $\vect{c}_t$ that carries information across time along a nearly linear path, regulated by multiplicative \emph{gates}:
+\begin{align}
+\vect{f}_t &= \sigma\big(\vect{W}_f[\vect{h}_{t-1},\vect{x}_t]+\vect{b}_f\big) && \text{(forget gate)}\\
+\vect{i}_t &= \sigma\big(\vect{W}_i[\vect{h}_{t-1},\vect{x}_t]+\vect{b}_i\big) && \text{(input gate)}\\
+\tilde{\vect{c}}_t &= \tanh\big(\vect{W}_c[\vect{h}_{t-1},\vect{x}_t]+\vect{b}_c\big) && \text{(candidate)}\\
+\vect{c}_t &= \vect{f}_t\odot\vect{c}_{t-1} + \vect{i}_t\odot\tilde{\vect{c}}_t && \text{(cell update)}\\
+\vect{o}_t &= \sigma\big(\vect{W}_o[\vect{h}_{t-1},\vect{x}_t]+\vect{b}_o\big) && \text{(output gate)}\\
+\vect{h}_t &= \vect{o}_t\odot\tanh(\vect{c}_t). &&
+\end{align}
+The forget gate controls how much of the previous cell state to keep, the input gate how much new information to write, and the output gate how much of the cell state to expose. The additive cell update $\vect{c}_t=\vect{f}_t\odot\vect{c}_{t-1}+\cdots$ creates a gradient highway (analogous to a residual connection) along which gradients flow without vanishing when the forget gate stays near $1$ --- this is how LSTMs learn long-range dependencies.
+
+\subsection{GRU}
+
+The \emph{gated recurrent unit} (GRU) is a streamlined alternative with two gates and no separate cell state:
+\begin{align}
+\vect{z}_t &= \sigma\big(\vect{W}_z[\vect{h}_{t-1},\vect{x}_t]\big) && \text{(update gate)}\\
+\vect{r}_t &= \sigma\big(\vect{W}_r[\vect{h}_{t-1},\vect{x}_t]\big) && \text{(reset gate)}\\
+\tilde{\vect{h}}_t &= \tanh\big(\vect{W}[\,\vect{r}_t\odot\vect{h}_{t-1},\,\vect{x}_t]\big) && \\
+\vect{h}_t &= (1-\vect{z}_t)\odot\vect{h}_{t-1} + \vect{z}_t\odot\tilde{\vect{h}}_t. &&
+\end{align}
+GRUs have fewer parameters and often match LSTM performance, so they are a common lighter-weight choice.
+
+\subsection{Limitations Relative to Attention}
+
+RNNs process sequences strictly sequentially, which (i) prevents parallelization over time (each step waits for the previous), making training slow, and (ii) still struggles with very long-range dependencies despite gating, because information must pass through every intermediate state. Attention mechanisms overcome both: they connect any two positions directly (constant path length) and can be computed in parallel. This is why transformers have largely replaced RNNs for sequence modeling, though recurrent and state-space models remain of interest for very long sequences and streaming.
+
+\section{Attention and Transformers}
+\label{sec:transformers}
+
+The \emph{transformer} (Vaswani et al., 2017) dispenses with recurrence and convolution entirely, building sequence models from attention. It is the architecture behind modern large language models and much of contemporary AI.
+
+\subsection{The Attention Mechanism}
+
+Attention lets each position gather information from other positions, weighting them by relevance. The abstraction is a soft, differentiable lookup: given a \emph{query}, compare it against a set of \emph{keys} to produce weights, and return the correspondingly weighted sum of \emph{values}.
+
+\begin{definition}[Scaled dot-product attention]
+Given queries $\vect{Q}\in\R^{n\times d_k}$, keys $\vect{K}\in\R^{m\times d_k}$, and values $\vect{V}\in\R^{m\times d_v}$,
+\begin{equation}
+\operatorname{Attention}(\vect{Q},\vect{K},\vect{V}) = \mathrm{softmax}\!\left(\frac{\vect{Q}\vect{K}^{\T}}{\sqrt{d_k}}\right)\vect{V}.
+\end{equation}
+\end{definition}
+The matrix $\vect{Q}\vect{K}^{\T}$ holds all query--key similarities; the softmax (applied row-wise) turns each query's similarities into attention weights summing to one; multiplying by $\vect{V}$ returns the weighted combination of values.
+
+\begin{remark}[Why divide by $\sqrt{d_k}$]
+For queries and keys with roughly unit-variance, independent components, the dot product $\vect{q}^{\T}\vect{k}$ has variance proportional to $d_k$. Without scaling, large $d_k$ produces large logits, pushing the softmax into saturated regions where its gradient nearly vanishes. Dividing by $\sqrt{d_k}$ normalizes the variance back to order one, keeping the softmax in a well-conditioned regime.
+\end{remark}
+
+In \emph{self-attention}, $\vect{Q},\vect{K},\vect{V}$ are all linear projections of the \emph{same} input sequence $\vect{X}$: $\vect{Q}=\vect{X}\vect{W}_Q$, $\vect{K}=\vect{X}\vect{W}_K$, $\vect{V}=\vect{X}\vect{W}_V$. Every position attends to every position, so any two tokens interact in a single layer --- the constant path length that RNNs lack.
+
+\subsection{Multi-Head Attention}
+
+A single attention function averages information in one way. \emph{Multi-head attention} runs $h$ attention functions in parallel with different learned projections, letting the model attend to different kinds of relationships (syntactic, positional, semantic) simultaneously:
+\begin{equation}
+\operatorname{MultiHead}(\vect{Q},\vect{K},\vect{V}) = \big[\operatorname{head}_1,\dots,\operatorname{head}_h\big]\vect{W}_O,
+\quad
+\operatorname{head}_i = \operatorname{Attention}(\vect{Q}\vect{W}_Q^i,\vect{K}\vect{W}_K^i,\vect{V}\vect{W}_V^i).
+\end{equation}
+The heads' outputs are concatenated and projected by $\vect{W}_O$. Each head typically uses dimension $d_{\mathrm{model}}/h$, so the total cost is comparable to a single full-width attention.
+
+\subsection{The Transformer Block}
+
+A transformer layer stacks two sublayers, each wrapped in a residual connection and layer normalization:
+\begin{align}
+\vect{X}' &= \vect{X} + \operatorname{MultiHead}\big(\operatorname{LN}(\vect{X})\big),\\
+\vect{X}'' &= \vect{X}' + \operatorname{FFN}\big(\operatorname{LN}(\vect{X}')\big),
+\end{align}
+where the \emph{position-wise feedforward network} is a two-layer MLP applied identically to each position, $\operatorname{FFN}(\vect{x})=\vect{W}_2\,\phi(\vect{W}_1\vect{x}+\vect{b}_1)+\vect{b}_2$, typically expanding to $4\times$ the model dimension with a GELU nonlinearity. (The arrangement shown is \emph{pre-norm}, now standard for stability; the original transformer applied normalization after each sublayer, \emph{post-norm}.) The residual connections and normalization are exactly the ingredients from Sections~\ref{sec:norm}--\ref{sec:vanishing} that make deep stacks trainable. Attention mixes information \emph{across} positions; the FFN transforms each position independently.
+
+\subsection{Positional Encodings}
+
+Attention is permutation-equivariant: it has no inherent notion of order. Position must be injected explicitly. \emph{Sinusoidal} encodings add fixed vectors of sines and cosines at geometrically spaced frequencies to the token embeddings,
+\begin{equation}
+\mathrm{PE}_{(pos,2i)} = \sin\!\big(pos/10000^{2i/d}\big),\qquad
+\mathrm{PE}_{(pos,2i+1)} = \cos\!\big(pos/10000^{2i/d}\big),
+\end{equation}
+which lets the model represent relative offsets via trigonometric identities and extrapolate to unseen lengths. \emph{Learned} positional embeddings simply train a vector per position (simple, but bounded by the maximum trained length). \emph{Rotary position embedding} (RoPE) rotates the query and key vectors by an angle proportional to their position before the dot product, so attention scores depend on \emph{relative} position; RoPE is now dominant in large language models for its strong length behavior and clean relative-position semantics.
+
+\subsection{Encoder--Decoder versus Decoder-Only}
+
+\begin{itemize}
+\item \textbf{Encoder-only} (e.g.\ BERT): bidirectional self-attention over the whole input; good for understanding/representation tasks.
+\item \textbf{Decoder-only} (e.g.\ GPT-family): \emph{causal} (masked) self-attention where each position attends only to earlier positions, enabling autoregressive generation; the dominant design for large language models.
+\item \textbf{Encoder--decoder} (the original transformer, T5): an encoder builds a representation of the input, and a decoder attends to it via \emph{cross-attention} (queries from the decoder, keys/values from the encoder) while generating output; natural for translation and other seq2seq tasks.
+\end{itemize}
+The \emph{causal mask} is implemented by setting the attention logits for future positions to $-\infty$ before the softmax, so their weights become zero.
+
+\begin{keyidea}
+The transformer's power comes from combining (i) global, content-based mixing via attention with constant path length; (ii) massive parallelism over sequence positions during training; and (iii) a highly scalable, residual, normalized stack. These properties let transformers absorb enormous data and parameters, which --- together with self-supervised pretraining --- underpins modern foundation models.
+\end{keyidea}
+
+\section{Sequence Modeling}
+\label{sec:seq}
+
+\subsection{Sequence-to-Sequence}
+
+Many tasks map one sequence to another of possibly different length: translation, summarization, speech recognition. The \emph{seq2seq} framework encodes the input into a representation and decodes the output token by token, conditioning each output on the input and the previously generated tokens. Attention (cross-attention) removed the original bottleneck of compressing the entire input into one fixed vector.
+
+\subsection{Autoregressive Generation}
+
+An \emph{autoregressive} model factorizes the probability of a sequence by the chain rule of probability:
+\begin{equation}
+\Prob(x_1,\dots,x_T) = \prod_{t=1}^{T}\Prob(x_t \mid x_1,\dots,x_{t-1}).
+\end{equation}
+Generation proceeds one token at a time: sample or select $x_t$ from the predicted distribution, append it, and feed it back in to predict $x_{t+1}$. Decoding strategies (greedy, beam search, temperature/top-$k$/nucleus sampling) trade off quality and diversity. Because each step depends on the previous output, generation is inherently sequential even though training is parallel.
+
+\subsection{Teacher Forcing}
+
+During training we know the true target sequence, so instead of feeding the model its own (initially poor) predictions, we feed the \emph{ground-truth} previous tokens as context --- \emph{teacher forcing}. This stabilizes and speeds training. The mismatch it creates --- training on gold contexts but generating on self-produced contexts --- is called \emph{exposure bias}; errors can compound at inference. Techniques such as scheduled sampling partially address it, and large-scale pretraining largely mitigates it in practice.
+
+\section{Self-Supervised Learning}
+\label{sec:ssl}
+
+Labeled data are scarce and expensive; raw data are abundant. \emph{Self-supervised learning} (SSL) creates supervision from the data itself by defining a \emph{pretext task}, learns general-purpose representations by solving it on vast unlabeled corpora, and then transfers (fine-tunes) to downstream tasks with little labeled data. This pretrain-then-finetune paradigm powers foundation models.
+
+\subsection{Contrastive Learning}
+
+\emph{Contrastive} methods learn representations by pulling together different views of the same item and pushing apart different items. In \emph{SimCLR}, two random augmentations of an image form a \emph{positive} pair; other images in the batch are \emph{negatives}. The \emph{InfoNCE} loss for a positive pair $(i,j)$ with representations $\vect{z}$ and cosine-similarity-based scores $\operatorname{sim}$ and temperature $\tau$ is
+\begin{equation}
+\mathcal{L}_{i,j} = -\log \frac{\exp\!\big(\operatorname{sim}(\vect{z}_i,\vect{z}_j)/\tau\big)}{\sum_{k\ne i}\exp\!\big(\operatorname{sim}(\vect{z}_i,\vect{z}_k)/\tau\big)}.
+\end{equation}
+Minimizing it maximizes agreement between positives relative to negatives, yielding an embedding where semantically similar inputs cluster. Later methods (BYOL, SimSiam, DINO) achieve strong results without explicit negatives, using architectural asymmetries to avoid collapse.
+
+\subsection{Masked Modeling}
+
+\emph{Masked} methods hide part of the input and train the model to reconstruct it. \emph{BERT} masks a fraction of tokens and predicts them from bidirectional context (masked language modeling), learning rich text representations. The \emph{masked autoencoder} (MAE) masks a large fraction (e.g.\ 75\%) of image patches and reconstructs the missing pixels, learning strong visual features efficiently. Autoregressive language modeling (predict the next token) is itself a form of self-supervision and is the pretraining objective of GPT-style models.
+
+\begin{keyidea}[Why pretraining works]
+Solving a good pretext task forces the model to capture the underlying structure of the data --- syntax and semantics of language, the parts and configurations of objects --- because that structure is exactly what is needed to fill in masked content or distinguish views. The resulting representations are broadly useful, so downstream tasks need only a small labeled dataset to adapt a linear head or fine-tune. Pretraining amortizes the hard, general learning over abundant unlabeled data and reserves scarce labels for specialization.
+\end{keyidea}
+
+\section{Generative Models}
+\label{sec:generative}
+
+Generative models learn the data distribution $p_{\mathrm{data}}(\vect{x})$ well enough to sample new instances. We cover the three dominant families.
+
+\subsection{Autoencoders and Variational Autoencoders}
+\label{sec:vae}
+
+An \emph{autoencoder} compresses input to a low-dimensional \emph{latent code} via an encoder $\vect{z}=f(\vect{x})$ and reconstructs it via a decoder $\hat{\vect{x}}=g(\vect{z})$, trained to minimize reconstruction error. It learns a compact representation but its latent space is unstructured, so sampling new data is unreliable.
+
+The \emph{variational autoencoder} (VAE, Kingma \& Welling, 2014) makes the latent space a proper probability distribution. It posits a generative model $p_\theta(\vect{x}\mid\vect{z})$ with prior $p(\vect{z})=\mathcal{N}(0,\vect{I})$, and an approximate posterior (encoder) $q_\phi(\vect{z}\mid\vect{x})=\mathcal{N}(\vect{\mu}_\phi(\vect{x}),\operatorname{diag}\vect{\sigma}^2_\phi(\vect{x}))$. Training maximizes the \emph{evidence lower bound} (ELBO) on $\log p_\theta(\vect{x})$:
+\begin{equation}
+\log p_\theta(\vect{x}) \;\ge\; \underbrace{\E_{q_\phi(\vect{z}\mid\vect{x})}\big[\log p_\theta(\vect{x}\mid\vect{z})\big]}_{\text{reconstruction}} \;-\; \underbrace{\KL\big(q_\phi(\vect{z}\mid\vect{x})\,\|\,p(\vect{z})\big)}_{\text{regularizer}}.
+\end{equation}
+The first term rewards accurate reconstruction; the KL term pulls the encoded posterior toward the prior, structuring the latent space so that sampling $\vect{z}\sim p(\vect{z})$ and decoding produces plausible data.
+
+\begin{remark}[The reparameterization trick]
+The ELBO requires differentiating through a sampling step $\vect{z}\sim q_\phi$, but sampling is not differentiable in $\phi$. The \emph{reparameterization trick} rewrites the sample as a deterministic function of the parameters and an external noise variable:
+\begin{equation}
+\vect{z} = \vect{\mu}_\phi(\vect{x}) + \vect{\sigma}_\phi(\vect{x})\odot\vect{\epsilon},\qquad \vect{\epsilon}\sim\mathcal{N}(0,\vect{I}).
+\end{equation}
+Now the randomness sits in $\vect{\epsilon}$ (independent of $\phi$), and gradients flow through $\vect{\mu}_\phi,\vect{\sigma}_\phi$ deterministically, enabling ordinary backpropagation.
+\end{remark}
+
+\subsection{Generative Adversarial Networks}
+
+A \emph{generative adversarial network} (GAN, Goodfellow et al., 2014) pits two networks against each other. The \emph{generator} $G$ maps noise $\vect{z}\sim p(\vect{z})$ to samples $G(\vect{z})$; the \emph{discriminator} $D$ tries to distinguish real data from generated. They play a minimax game:
+\begin{equation}
+\min_{G}\max_{D}\; \E_{\vect{x}\sim p_{\mathrm{data}}}\!\big[\log D(\vect{x})\big] + \E_{\vect{z}\sim p(\vect{z})}\!\big[\log\big(1-D(G(\vect{z}))\big)\big].
+\end{equation}
+The discriminator learns to score real inputs high and fakes low; the generator learns to fool it. At the ideal equilibrium the generator matches the data distribution and the discriminator is at chance.
+
+\begin{remark}[Training pathologies]
+GAN training is notoriously unstable because it is a two-player game rather than a single objective descent. \emph{Mode collapse} occurs when the generator produces only a few distinct outputs that reliably fool the discriminator, ignoring the data's diversity. \emph{Vanishing generator gradients} occur when the discriminator becomes too strong too fast, leaving the generator with no useful signal. Remedies include alternative losses (Wasserstein GAN with gradient penalty), careful architectures (DCGAN, StyleGAN), spectral normalization, and balanced update schedules. GANs produce sharp samples but are harder to train and evaluate than likelihood-based models.
+\end{remark}
+
+\subsection{Diffusion Models}
+
+\emph{Diffusion models} (DDPM, Ho et al., 2020) generate data by learning to reverse a gradual noising process. The \emph{forward process} adds Gaussian noise over $T$ steps until the data become pure noise:
+\begin{equation}
+q(\vect{x}_t \mid \vect{x}_{t-1}) = \mathcal{N}\!\big(\vect{x}_t;\, \sqrt{1-\beta_t}\,\vect{x}_{t-1},\, \beta_t\vect{I}\big),
+\end{equation}
+with a variance schedule $\{\beta_t\}$. A convenient property is that we can sample $\vect{x}_t$ directly from $\vect{x}_0$: with $\bar{\alpha}_t=\prod_{s\le t}(1-\beta_s)$, $\vect{x}_t=\sqrt{\bar{\alpha}_t}\,\vect{x}_0 + \sqrt{1-\bar{\alpha}_t}\,\vect{\epsilon}$. The \emph{reverse process} is a learned denoiser $p_\theta(\vect{x}_{t-1}\mid\vect{x}_t)$ that removes a little noise at each step. In practice a network $\vect{\epsilon}_\theta(\vect{x}_t,t)$ is trained to predict the noise that was added, with the remarkably simple objective
+\begin{equation}
+\mathcal{L} = \E_{\vect{x}_0,\vect{\epsilon},t}\Big[\,\big\|\,\vect{\epsilon} - \vect{\epsilon}_\theta\!\big(\sqrt{\bar{\alpha}_t}\,\vect{x}_0+\sqrt{1-\bar{\alpha}_t}\,\vect{\epsilon},\, t\big)\big\|^2\Big].
+\end{equation}
+Predicting the noise is equivalent (up to scaling) to estimating the \emph{score} $\nabla_{\vect{x}}\log p_t(\vect{x})$, connecting diffusion to score-matching theory. To generate, start from pure noise $\vect{x}_T\sim\mathcal{N}(0,\vect{I})$ and iteratively denoise with $\vect{\epsilon}_\theta$ down to $\vect{x}_0$.
+
+\begin{keyidea}
+Diffusion models trade slow, many-step sampling for stable training (a simple regression objective, no adversarial game) and state-of-the-art sample quality and diversity. They now dominate image, audio, and video generation, and the score/denoising view unifies them with earlier energy-based and score-matching approaches. Compared to GANs they are easier to train and cover modes better; compared to VAEs they produce sharper samples at higher compute cost.
+\end{keyidea}
+
+\section{Practical Training}
+\label{sec:practical}
+
+Getting a network to train well is a craft built on the principles above. This section distills the practical essentials.
+
+\subsection{Hyperparameters}
+
+The most influential knobs, roughly in order: the \emph{learning rate} and its schedule (warmup + decay); \emph{batch size} (interacts with learning rate --- larger batches often permit larger rates); \emph{model size} (width and depth); \emph{regularization strength} (weight decay, dropout, augmentation); \emph{optimizer} and its $\beta$s; and \emph{initialization}. Tune the learning rate first and most carefully. Use a validation set for selection; random search over a sensible range typically beats grid search, and coarse-to-fine or Bayesian methods help when budget allows.
+
+\subsection{Diagnosing Underfitting and Overfitting}
+
+The train/validation loss curves are the primary diagnostic.
+
+\begin{itemize}
+\item \textbf{Underfitting} (high bias): \emph{both} training and validation loss are high and plateau. The model lacks capacity or has not trained enough, or the learning rate is too small/large. Fix: bigger model, train longer, better features, less regularization, tune the learning rate.
+\item \textbf{Overfitting} (high variance): training loss keeps falling while validation loss stalls or \emph{rises}; a large train--validation gap. Fix: more data or augmentation, stronger regularization (weight decay, dropout, label smoothing), early stopping, or a smaller model.
+\item \textbf{Good fit}: training and validation loss both low and close, tracking together.
+\end{itemize}
+
+\subsection{Debugging Checklist}
+
+\begin{itemize}
+\item \textbf{Overfit a tiny batch first.} If the model cannot drive the loss to near zero on a handful of examples, there is a bug (in the data pipeline, loss, or gradients), not a capacity or regularization issue.
+\item \textbf{Check the initial loss.} For $K$-class cross-entropy the untrained loss should be about $\log K$; a wildly different value signals a labeling or output-layer bug.
+\item \textbf{Watch gradient and activation norms.} Vanishing or exploding norms point to initialization, learning-rate, or normalization problems; apply gradient clipping if needed.
+\item \textbf{Verify train/eval mode.} Ensure dropout and BatchNorm are in the correct mode for training versus inference (Section~\ref{sec:norm}).
+\item \textbf{Inspect the data.} Mislabeled data, leakage between train and validation, and preprocessing mismatches are among the most common and most costly bugs.
+\item \textbf{Start simple.} Get a small model working end-to-end before scaling up; add complexity one change at a time so regressions are attributable.
+\end{itemize}
+
+\begin{example}[A minimal PyTorch-style training loop]
+The following sketch shows the canonical structure --- forward, loss, backward, step --- with the train/eval-mode and gradient-clipping practices emphasized above.
+\begin{lstlisting}[language=Python]
+model.train()                      # enable dropout / batchnorm training stats
+for x, y in train_loader:
+    optimizer.zero_grad()          # clear accumulated gradients
+    logits = model(x)              # forward pass
+    loss = criterion(logits, y)    # e.g. cross-entropy with logits
+    loss.backward()                # reverse-mode autodiff (backprop)
+    torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=1.0)
+    optimizer.step()               # SGD/Adam update
+
+model.eval()                       # use running stats, disable dropout
+with torch.no_grad():              # no graph needed for evaluation
+    val_loss = evaluate(model, val_loader)
+\end{lstlisting}
+\end{example}
+
+\begin{keyidea}[The throughline of this chapter]
+Deep learning works by composing simple differentiable pieces into deep, expressive functions and fitting them by gradient descent. Everything else --- nonlinear activations, careful initialization, normalization, residual connections, adaptive optimizers, and regularization --- exists to keep gradients well-conditioned and generalization under control as depth and scale grow. The architectural families (CNNs, RNNs, transformers) differ in the inductive biases they impose on how information is shared, and the generative and self-supervised methods differ in what objective they optimize, but all rest on these same foundations.
+\end{keyidea}

@@ -1,0 +1,909 @@
+\chapter{Model Evaluation and Validation}
+\label{ch:evaluation}
+
+Building a model is only half of the work; knowing whether it is any good---and
+being honest with ourselves about how good it is---is the other half, and
+arguably the harder one. A model that fits the data we already have is cheap. A
+model that will perform well on data we have never seen is what we actually
+want. This chapter is about the discipline of estimating that future
+performance faithfully, choosing metrics that reflect what we truly care about,
+quantifying our uncertainty, and diagnosing what is going wrong when the numbers
+disappoint.
+
+\section{The Fundamental Goal: Estimating Generalization}
+\label{sec:eval-goal}
+
+Every supervised learning problem carries an implicit assumption: that the data
+we train on and the data we will eventually face are drawn from the same
+underlying distribution. We denote that distribution over inputs and targets by
+$\mathcal{D}$, so that a labeled pair is a draw $(x, y) \sim \mathcal{D}$. Given a
+loss function $\ell(\hat{y}, y)$ that scores a prediction $\hat{y}$ against a
+truth $y$, the quantity we ultimately care about is the \emph{risk}, also called
+the generalization error:
+\[
+  R(f) = \E_{(x,y) \sim \mathcal{D}}\bigl[\ell\bigl(f(x), y\bigr)\bigr].
+\]
+This is the expected loss over the entire population, including all the examples
+we will never observe. We cannot compute it, because we do not have
+$\mathcal{D}$; we only have a finite sample. The best we can do is form an
+estimate. The naive estimate is the \emph{empirical risk} on the data we trained
+on,
+\[
+  \hat{R}_{\text{train}}(f) = \frac{1}{n} \sum_{i=1}^{n} \ell\bigl(f(x_i), y_i\bigr),
+\]
+but this is systematically optimistic. The model was chosen precisely to make
+this quantity small, so it reflects how well the model \emph{memorized} the
+training set as much as how well it will \emph{generalize}.
+
+\begin{keyidea}
+The central problem of model evaluation is that any measurement of performance
+on data used to fit or select the model is biased downward (too optimistic).
+Honest evaluation requires data that played no role whatsoever in producing the
+model.
+\end{keyidea}
+
+The gap between training performance and true risk is the \emph{optimism} of the
+estimate, and it grows with model flexibility and shrinks with data. Formally,
+if a model class is expressive enough to fit noise, then $\hat{R}_{\text{train}}$
+can be driven arbitrarily low while $R$ stays high---this is overfitting, and
+detecting it is the practical reason we hold data out. The remainder of this
+chapter is, in large part, a catalogue of ways to construct estimates of $R(f)$
+that are as unbiased and as low-variance as our data budget allows, together
+with the tools to compare such estimates responsibly.
+
+\begin{remark}
+A subtle but important distinction: we may want to estimate the risk of a
+\emph{specific fitted model} (conditional on the training set we happened to
+draw), or the expected risk of a \emph{learning procedure} averaged over
+training sets. Cross-validation, as we will see, estimates something closer to
+the latter, which is why it is excellent for comparing algorithms but a slightly
+awkward estimate of the error of the one particular model you will deploy.
+\end{remark}
+
+\section{Train, Validation, and Test Splits}
+\label{sec:splits}
+
+The simplest and most fundamental device for honest evaluation is to partition
+the available data into disjoint subsets that serve distinct roles. The standard
+three-way split gives us a training set, a validation set, and a test set.
+
+\begin{definition}[Data splits]
+Given a dataset $S$, we partition it into three disjoint subsets:
+\begin{itemize}
+  \item The \textbf{training set} $S_{\text{train}}$, used to fit model
+    parameters (weights, coefficients, tree splits).
+  \item The \textbf{validation set} $S_{\text{val}}$, used to tune
+    hyperparameters and make modeling decisions (choosing $k$, regularization
+    strength, architecture, features, thresholds).
+  \item The \textbf{test set} $S_{\text{test}}$, used exactly once, at the very
+    end, to obtain an unbiased estimate of generalization performance.
+\end{itemize}
+\end{definition}
+
+The three roles form a hierarchy of contamination. Parameters are fit directly
+to the training data, so training error is the most optimistic. Hyperparameters
+are chosen to minimize validation error, so after enough tuning the validation
+error also becomes optimistic---we have effectively fit a second, coarser layer
+of the model to $S_{\text{val}}$. Only the test set, held in reserve and consulted
+a single time, remains a clean sample from $\mathcal{D}$ with respect to our
+model-building process.
+
+\begin{keyidea}
+The test set is touched \emph{once}. The moment you look at test performance and
+then change anything---a hyperparameter, a feature, a random seed---the test set
+has become a validation set, and its estimate of generalization is now
+optimistically biased. If you must iterate, iterate against validation data.
+\end{keyidea}
+
+Why does re-using the test set corrupt it? Because selecting the best of many
+models on a fixed dataset is itself a form of fitting. If you evaluate
+$m$ candidate models on the same test set and report the best, the reported
+number is the maximum of $m$ noisy estimates, and the maximum of noisy estimates
+is biased upward. With enough candidates you can achieve excellent test
+performance purely by chance, a phenomenon sometimes called ``the test set
+overfitting'' or, in the aggregate across a research community, ``adaptive
+overfitting.'' This is precisely why competition leaderboards keep a private
+test split hidden until the end.
+
+Typical proportions are 60/20/20 or 70/15/15, but the right split depends on the
+data volume. With millions of examples, a 98/1/1 split can leave tens of
+thousands of examples in each held-out set---more than enough for a precise
+estimate---while devoting almost everything to training. With only a few hundred
+examples, a single held-out split is too small and too noisy to trust, and we
+turn to cross-validation (Section~\ref{sec:cv}).
+
+\begin{remark}[Splitting correctly]
+The split must respect the structure of the problem. If observations are
+grouped (multiple readings per patient, multiple sentences per document), all
+records from a group must fall on the same side of the split; otherwise the
+model can ``recognize'' a group it saw in training and the held-out estimate is
+inflated. If the data are temporal, the test set must come from a \emph{later}
+period than the training set, because in deployment we always predict the future
+from the past. Random shuffling in these settings is a classic source of
+leakage. See Section~\ref{sec:cv-structured} and Section~\ref{sec:pitfalls}.
+\end{remark}
+
+\section{Cross-Validation}
+\label{sec:cv}
+
+A single train/validation split wastes data: whatever we hold out for validation
+cannot be used for training, and the resulting estimate depends heavily on which
+unlucky points landed in the held-out set. Cross-validation resolves this by
+rotating the role of the held-out set so that every example is used for both
+training and evaluation, just never at the same time.
+
+\subsection{$k$-Fold Cross-Validation}
+
+\begin{definition}[$k$-fold cross-validation]
+Partition the data into $k$ disjoint folds $F_1, \dots, F_k$ of roughly equal
+size. For each $j = 1, \dots, k$, train a model on all folds except $F_j$ and
+evaluate it on $F_j$. The cross-validation estimate is the average of the $k$
+held-out losses:
+\[
+  \hat{R}_{\text{CV}} = \frac{1}{k} \sum_{j=1}^{k}
+    \frac{1}{\abs{F_j}} \sum_{(x_i,y_i) \in F_j}
+      \ell\bigl(f^{(-j)}(x_i), y_i\bigr),
+\]
+where $f^{(-j)}$ is the model trained with fold $j$ removed.
+\end{definition}
+
+Because each example appears in exactly one held-out fold, every point
+contributes to the estimate, and each model is trained on a fraction
+$(k-1)/k$ of the data. Common choices are $k = 5$ or $k = 10$; these balance
+computational cost (we fit $k$ models) against the fidelity of the estimate.
+
+\subsection{Stratified Cross-Validation}
+
+For classification, especially with imbalanced classes, plain random folds can
+produce folds whose class proportions differ from the whole---or, in the extreme,
+a fold with none of a rare class. \emph{Stratified} $k$-fold sampling constrains
+each fold to preserve the overall class distribution. This reduces the variance
+of the estimate and is the sensible default for classification.
+
+\subsection{Leave-One-Out Cross-Validation}
+
+Leave-one-out cross-validation (LOOCV) is the special case $k = n$: each fold is
+a single example, so we fit $n$ models, each on $n - 1$ points.
+
+\begin{remark}[Bias--variance of the CV estimate]
+The choice of $k$ trades bias against variance and cost.
+\begin{itemize}
+  \item \textbf{Small $k$} (e.g.\ 2 or 5) trains on less data, so each surrogate
+    model is weaker than the full model and the estimate is \emph{pessimistically
+    biased}. But the $k$ held-out sets are large and the training sets differ
+    substantially, so the fold estimates are less correlated.
+  \item \textbf{Large $k$ / LOOCV} trains on nearly all the data, so bias is
+    tiny---each surrogate is almost the full model. However, the $n$ training
+    sets are nearly identical (differing by one point), so the models are highly
+    correlated and their errors do not average out, giving the estimate
+    \emph{high variance}. LOOCV is also expensive ($n$ fits) unless a closed
+    form is available.
+\end{itemize}
+The often-recommended sweet spot is $k = 5$ or $k = 10$, which keeps bias modest
+without the variance and cost of LOOCV.
+\end{remark}
+
+\subsection{Repeated Cross-Validation}
+
+A single run of $k$-fold CV still depends on the particular random partition into
+folds. \emph{Repeated} $k$-fold CV runs the whole procedure several times with
+different random partitions and averages the results, further reducing the
+variance due to the arbitrariness of the split. It is cheap insurance when the
+dataset is small and estimates are noisy.
+
+\subsection{Nested Cross-Validation}
+\label{sec:nested-cv}
+
+Here is a trap that snares even experienced practitioners: using
+cross-validation to \emph{select} a model (tune hyperparameters) and then
+reporting that same cross-validated score as the estimate of generalization.
+Because the hyperparameters were chosen to minimize the CV score, that score is
+optimistically biased, for exactly the reason a re-used test set is
+(Section~\ref{sec:splits}).
+
+The correct remedy is \emph{nested} cross-validation, which uses two loops.
+
+\begin{definition}[Nested cross-validation]
+An \textbf{outer} $k$-fold loop partitions the data for \emph{evaluation}. For
+each outer training portion, an \textbf{inner} cross-validation loop performs
+\emph{model selection}---searching over hyperparameters and choosing the best by
+inner-CV score. The selected model is then retrained on the full outer training
+portion and evaluated once on the corresponding outer held-out fold. Averaging
+the outer-fold scores gives an unbiased estimate of the performance of the
+\emph{entire model-selection procedure}.
+\end{definition}
+
+The inner loop answers ``which hyperparameters?'' and the outer loop answers
+``how well does the whole pipeline generalize?'' Crucially, each outer test fold
+is untouched by the selection that produced the model evaluated on it. The cost
+is multiplicative---an outer $5$-fold with inner $5$-fold and a grid of $g$
+configurations fits about $5 \times 5 \times g$ models---but it is the only way
+to get an honest number when selection and evaluation share the same data.
+
+\begin{example}[Why the flat estimate lies]
+Suppose you try $200$ hyperparameter settings, evaluating each with plain
+$10$-fold CV, and report the best CV score. Even if all $200$ settings were in
+truth equally good, you selected the maximum of $200$ noisy scores, so your
+reported number beats the true performance. Nested CV avoids this because the
+outer folds never participated in the selection.
+\end{example}
+
+\subsection{Structured Cross-Validation: Groups and Time}
+\label{sec:cv-structured}
+
+\paragraph{Group $k$-fold.} When observations cluster into groups
+(patients, users, documents) and we want to generalize to \emph{new} groups, all
+records from a group must stay together in a single fold. Group $k$-fold
+enforces this so that no group appears in both training and validation. Ignoring
+group structure leaks group-specific idiosyncrasies and dramatically inflates
+scores.
+
+\paragraph{Time-series CV.} Temporal data violate the exchangeability that
+ordinary CV assumes: shuffling lets the model peek at the future. Time-series
+cross-validation instead uses a rolling or expanding window---train on
+$[t_0, t_j]$, validate on $[t_j, t_{j+1}]$---so that the validation period always
+follows the training period. Often a \emph{gap} (embargo) is inserted between
+train and validation to prevent leakage through autocorrelated or overlapping
+features.
+
+\begin{keyidea}
+Cross-validation is only honest if the fold structure mirrors how the model will
+be used. If deployment means new patients, split by patient. If it means
+forecasting, split by time. A random shuffle silently assumes exchangeable,
+i.i.d.\ data.
+\end{keyidea}
+
+\section{Regression Metrics}
+\label{sec:regression-metrics}
+
+For a regression model producing predictions $\hat{y}_i$ against truths $y_i$
+over $n$ examples, several loss summaries are in common use. Each encodes a
+different attitude toward errors---especially toward large ones---and different
+units.
+
+\begin{definition}[Common regression metrics]
+\begin{align*}
+  \text{MSE} &= \frac{1}{n} \sum_{i=1}^{n} (y_i - \hat{y}_i)^2, &
+  \text{RMSE} &= \sqrt{\text{MSE}}, \\
+  \text{MAE} &= \frac{1}{n} \sum_{i=1}^{n} \abs{y_i - \hat{y}_i}, &
+  \text{MAPE} &= \frac{100\%}{n} \sum_{i=1}^{n} \abs*{\frac{y_i - \hat{y}_i}{y_i}}.
+\end{align*}
+\end{definition}
+
+\paragraph{MSE and RMSE.} The mean squared error penalizes errors quadratically,
+so it is dominated by large residuals: one prediction off by $10$ contributes as
+much as one hundred predictions off by $1$. This makes it sensitive to outliers.
+RMSE simply restores the original units, so an RMSE of $3.2$ on a house-price
+model in thousands of dollars means typical errors on the order of a few
+thousand dollars. Minimizing MSE corresponds to estimating the conditional
+\emph{mean} $\E[y \mid x]$.
+
+\paragraph{MAE.} The mean absolute error weights every dollar of error equally,
+so it is far more robust to outliers. Minimizing MAE corresponds to estimating
+the conditional \emph{median}. Choose MAE when large errors should not dominate
+and when you want a metric in interpretable units that is not inflated by a few
+extreme cases.
+
+\paragraph{MAPE.} The mean absolute percentage error expresses error relative to
+the magnitude of the target, which is useful when a \$10 error matters more on a
+\$50 item than on a \$5000 item. Its weaknesses are serious: it is undefined when
+any $y_i = 0$, it explodes for small $y_i$, and it is asymmetric---it penalizes
+over-prediction more heavily than under-prediction. Use it only when targets are
+strictly positive and comfortably away from zero.
+
+\paragraph{$R^2$ and adjusted $R^2$.} The coefficient of determination measures
+the fraction of variance in $y$ explained by the model relative to a baseline
+that always predicts the mean $\bar{y}$:
+\[
+  R^2 = 1 - \frac{\sum_i (y_i - \hat{y}_i)^2}{\sum_i (y_i - \bar{y})^2}
+      = 1 - \frac{\text{SS}_{\text{res}}}{\text{SS}_{\text{tot}}}.
+\]
+An $R^2$ of $1$ is a perfect fit; $0$ means the model is no better than
+predicting the mean; and---counterintuitively to newcomers---$R^2$ can go
+\emph{negative} on held-out data, meaning the model is worse than the constant
+baseline. Because $R^2$ never decreases when you add a predictor (even a useless
+one), the \emph{adjusted} $R^2$ penalizes complexity:
+\[
+  R^2_{\text{adj}} = 1 - (1 - R^2)\,\frac{n - 1}{n - p - 1},
+\]
+where $p$ is the number of predictors. Adjusted $R^2$ can decrease when an added
+feature does not earn its keep, making it more suitable for comparing models of
+different dimensionality.
+
+\paragraph{Huber loss.} The Huber loss interpolates between the squared and
+absolute losses: quadratic for small residuals (so it is smooth and behaves like
+MSE near zero) and linear for large residuals (so outliers do not dominate):
+\[
+  L_\delta(r) =
+  \begin{cases}
+    \tfrac{1}{2} r^2 & \abs{r} \le \delta, \\[4pt]
+    \delta\bigl(\abs{r} - \tfrac{1}{2}\delta\bigr) & \abs{r} > \delta,
+  \end{cases}
+  \qquad r = y - \hat{y}.
+\]
+The threshold $\delta$ sets the crossover point. Huber is a good default when you
+want the efficiency of MSE for typical points but the robustness of MAE against a
+heavy tail.
+
+\begin{example}[Metric choice changes the winner]
+Suppose model A makes small errors on almost every example but occasionally
+misses badly, while model B makes moderate errors everywhere. Under RMSE, A's
+rare large misses are squared and may make it lose; under MAE, A's many small
+errors may make it win. Neither is ``correct'' in the abstract---the right metric
+is dictated by whether, in your application, a few large errors are catastrophic
+(favor RMSE/MSE) or merely inconvenient (favor MAE).
+\end{example}
+
+\section{Classification Metrics}
+\label{sec:classification-metrics}
+
+Classification introduces a richer vocabulary because a single scalar rarely
+captures how a classifier behaves. Almost everything begins with the confusion
+matrix.
+
+\subsection{The Confusion Matrix}
+
+For binary classification with a positive and a negative class, the confusion
+matrix tabulates predictions against truth.
+
+\begin{table}[htbp]
+  \centering
+  \begin{tabular}{llcc}
+    \toprule
+    & & \multicolumn{2}{c}{\textbf{Predicted}} \\
+    \cmidrule(lr){3-4}
+    & & Positive & Negative \\
+    \midrule
+    \multirow{2}{*}{\textbf{Actual}}
+      & Positive & TP (true positive)  & FN (false negative) \\
+      & Negative & FP (false positive) & TN (true negative)  \\
+    \bottomrule
+  \end{tabular}
+  \caption{The binary confusion matrix. Rows are ground truth, columns are
+  predictions. A false negative is a missed positive; a false positive is a
+  false alarm.}
+  \label{tab:confusion}
+\end{table}
+
+Every scalar metric below is a function of these four counts. Keeping the
+confusion matrix in view prevents most metric confusion.
+
+\subsection{Accuracy and Its Failure on Imbalance}
+
+\begin{definition}[Accuracy]
+\[
+  \text{Accuracy} = \frac{\text{TP} + \text{TN}}{\text{TP} + \text{TN} + \text{FP} + \text{FN}}.
+\]
+\end{definition}
+
+Accuracy is the fraction of correct predictions. It is intuitive and often the
+first metric people reach for, but it is dangerously misleading under class
+imbalance.
+
+\begin{example}[The accuracy trap]
+In a fraud-detection dataset where $0.5\%$ of transactions are fraudulent, a
+model that predicts ``not fraud'' for every transaction achieves $99.5\%$
+accuracy while catching zero fraud. Accuracy rewards the trivial majority-class
+classifier and completely hides the failure on the class we actually care about.
+\end{example}
+
+\subsection{Precision, Recall, Specificity}
+
+\begin{definition}
+\begin{align*}
+  \text{Precision} &= \frac{\text{TP}}{\text{TP} + \text{FP}}, &
+  \text{Recall (sensitivity, TPR)} &= \frac{\text{TP}}{\text{TP} + \text{FN}}, \\[4pt]
+  \text{Specificity (TNR)} &= \frac{\text{TN}}{\text{TN} + \text{FP}}. &&
+\end{align*}
+\end{definition}
+
+\emph{Precision} answers: of the examples I flagged positive, what fraction truly
+were? It is the metric to watch when false positives are costly (e.g.\ flagging a
+legitimate transaction, spam-filtering a real email). \emph{Recall} answers: of
+all the true positives, what fraction did I catch? It matters when false
+negatives are costly (e.g.\ missing a tumor, letting fraud through).
+\emph{Specificity} is recall for the negative class.
+
+There is an inherent tension: lowering the decision threshold flags more
+positives, raising recall but usually lowering precision, and vice versa. No
+single number captures this trade-off, which is why we summarize it with the F1
+score and, better, with the whole ROC or PR curve.
+
+\subsection{F1 and F-beta}
+
+\begin{definition}[F-beta score]
+The $F_\beta$ score is the weighted harmonic mean of precision and recall:
+\[
+  F_\beta = (1 + \beta^2)\,
+    \frac{\text{precision} \cdot \text{recall}}
+         {\beta^2 \cdot \text{precision} + \text{recall}}.
+\]
+With $\beta = 1$ we recover the ordinary F1 score,
+$F_1 = \frac{2\,\text{PR}}{\text{P}+\text{R}}$, which weights precision and recall
+equally.
+\end{definition}
+
+The harmonic mean punishes imbalance: a model with precision $0.9$ and recall
+$0.1$ has an arithmetic mean of $0.5$ but an F1 of only about $0.18$, correctly
+reflecting that it is nearly useless. The parameter $\beta$ tilts the balance:
+$\beta > 1$ (e.g.\ $F_2$) weights recall more (use when misses are worse than
+false alarms), while $\beta < 1$ (e.g.\ $F_{0.5}$) weights precision more.
+
+\subsection{Matthews Correlation Coefficient and Balanced Accuracy}
+
+\begin{definition}[Matthews correlation coefficient]
+\[
+  \text{MCC} =
+    \frac{\text{TP}\cdot\text{TN} - \text{FP}\cdot\text{FN}}
+    {\sqrt{(\text{TP}+\text{FP})(\text{TP}+\text{FN})(\text{TN}+\text{FP})(\text{TN}+\text{FN})}}.
+\]
+\end{definition}
+
+The MCC is a correlation coefficient between predicted and true labels, ranging
+from $-1$ (perfect disagreement) through $0$ (random) to $+1$ (perfect
+agreement). Its great virtue is that it uses all four cells of the confusion
+matrix and stays informative under imbalance: a high MCC requires the classifier
+to do well on both classes. Many practitioners regard it as the single most
+trustworthy summary scalar for binary classification.
+
+\begin{definition}[Balanced accuracy]
+\[
+  \text{Balanced accuracy} =
+    \tfrac{1}{2}\bigl(\text{recall} + \text{specificity}\bigr).
+\]
+\end{definition}
+
+Balanced accuracy is the average of the per-class recalls. Because it gives each
+class equal weight regardless of size, the trivial majority-class classifier
+scores $0.5$ rather than $99.5\%$, restoring an honest baseline under imbalance.
+
+\subsection{ROC Curves and AUC}
+
+The metrics above all assume a fixed decision threshold. Most classifiers, though,
+output a score or probability, and the threshold is a free choice. Threshold-free
+metrics summarize performance across \emph{all} thresholds at once.
+
+The \emph{ROC curve} (receiver operating characteristic) plots the true positive
+rate (recall) on the $y$-axis against the false positive rate
+($\text{FPR} = 1 - \text{specificity}$) on the $x$-axis, as the threshold sweeps
+from strict to permissive. Picture it starting at the origin $(0,0)$---threshold
+so high nothing is flagged---and climbing to $(1,1)$---threshold so low
+everything is flagged. A perfect classifier hugs the top-left corner, reaching
+$(0,1)$: all positives caught, no false alarms. A random classifier traces the
+diagonal $y = x$.
+
+\begin{definition}[AUC]
+The area under the ROC curve (AUC or AUROC) is the integral of the ROC curve. It
+equals the probability that a randomly chosen positive example receives a higher
+score than a randomly chosen negative example:
+\[
+  \text{AUC} = \Prob\bigl(s(x^+) > s(x^-)\bigr),
+\]
+where $x^+ \sim$ positives, $x^- \sim$ negatives, and $s$ is the score function.
+\end{definition}
+
+AUC is $0.5$ for random guessing and $1.0$ for perfect ranking. It is threshold-
+independent and interpretable as a ranking quality, which makes it a popular
+default. Its weakness: because FPR has the (large) negative count in its
+denominator, ROC/AUC can look reassuringly high even when the positive class is
+tiny and precision is poor. For heavy imbalance, prefer the precision--recall
+curve.
+
+\subsection{Precision--Recall Curves and Average Precision}
+
+The \emph{precision--recall curve} plots precision against recall as the threshold
+varies. Unlike ROC, it does not involve the true-negative count, so it remains
+sensitive precisely when negatives vastly outnumber positives. A useless
+classifier's PR curve sits near the horizontal line $y = \pi$, where $\pi$ is the
+positive prevalence---so on a $1\%$-positive dataset, the ``chance'' baseline is
+$0.01$, not $0.5$.
+
+\emph{Average precision} (AP) summarizes the PR curve as a weighted mean of
+precisions across thresholds, with weights equal to the increase in recall:
+\[
+  \text{AP} = \sum_{k} \bigl(R_k - R_{k-1}\bigr)\,P_k,
+\]
+which approximates the area under the PR curve.
+
+\begin{keyidea}
+On balanced problems, ROC/AUC and PR/AP tell similar stories. On heavily
+imbalanced problems where you care about the rare positive class, the PR curve
+and average precision are far more informative than ROC/AUC, which the large
+negative class can flatter.
+\end{keyidea}
+
+\subsection{Threshold Selection}
+
+Curves describe the whole trade-off, but deployment requires committing to one
+threshold. The right choice is driven by costs, not by defaults. If a false
+negative costs $C_{\text{FN}}$ and a false positive costs $C_{\text{FP}}$, the
+threshold minimizing expected cost balances the marginal costs and is generally
+\emph{not} $0.5$. Practical approaches include: choosing the threshold that
+maximizes F1 (or $F_\beta$) on validation data; picking the point on the ROC
+closest to $(0,1)$ or maximizing Youden's $J = \text{recall} + \text{specificity} - 1$;
+or fixing a required precision (or recall) and reading off the best achievable
+recall (or precision). Whatever the rule, select the threshold on
+\emph{validation} data, never on the test set.
+
+\section{Multi-Class and Multi-Label Metrics}
+\label{sec:multiclass}
+
+With more than two classes, the confusion matrix generalizes to a $C \times C$
+grid, and per-class metrics (precision, recall, F1) are computed in a
+\emph{one-vs-rest} fashion. To reduce these $C$ numbers to one, we average---and
+how we average matters.
+
+\begin{definition}[Averaging schemes]
+Let $\text{TP}_c, \text{FP}_c, \text{FN}_c$ be per-class counts and $n_c$ the
+support (true count) of class $c$.
+\begin{itemize}
+  \item \textbf{Macro} averaging computes the metric for each class and takes the
+    unweighted mean. Every class counts equally, so rare classes matter as much
+    as common ones.
+  \item \textbf{Micro} averaging pools the counts across classes first, then
+    computes the metric:
+    $\text{precision}_{\text{micro}} = \frac{\sum_c \text{TP}_c}{\sum_c (\text{TP}_c + \text{FP}_c)}$.
+    Common classes dominate; micro-averaged precision, recall, and F1 all equal
+    overall accuracy in the single-label multi-class case.
+  \item \textbf{Weighted} averaging is the mean of per-class metrics weighted by
+    support $n_c$, a compromise that accounts for prevalence while remaining a
+    per-class quantity.
+\end{itemize}
+\end{definition}
+
+The choice reflects a value judgement. If detecting a rare class is as important
+as a common one---say, a rare disease among common ones---use macro averaging so
+the rare class is not drowned out. If overall correctness across all instances is
+what matters, micro averaging is appropriate.
+
+\paragraph{Multi-label.} In multi-label problems each instance may carry several
+labels simultaneously. Metrics extend by treating each label as its own binary
+problem and averaging (micro/macro/weighted as above), or by instance-based
+measures such as \emph{Hamming loss} (the fraction of label slots predicted
+wrongly) and \emph{subset accuracy} (the strict fraction of instances whose full
+label set is predicted exactly right, an unforgiving metric).
+
+\section{Ranking and Retrieval Metrics}
+\label{sec:ranking}
+
+Search engines, recommenders, and any system that returns an ordered list are
+evaluated not on a single prediction but on the \emph{quality of the ordering},
+usually with emphasis on the top of the list, since users rarely look past the
+first few results.
+
+\begin{definition}[Precision@k and Recall@k]
+For a ranked list, considering only the top $k$ items:
+\[
+  \text{Precision@}k = \frac{\text{relevant items in top } k}{k},
+  \qquad
+  \text{Recall@}k = \frac{\text{relevant items in top } k}{\text{total relevant}}.
+\]
+\end{definition}
+
+These are intuitive but ignore the order \emph{within} the top $k$: a relevant
+item at rank $1$ counts the same as one at rank $k$. Order-aware metrics fix
+this.
+
+\paragraph{Mean average precision (MAP).} For a single query, \emph{average
+precision} averages the precision@k values evaluated at each rank where a
+relevant item appears. \emph{Mean} average precision averages AP over all
+queries. MAP rewards placing relevant items high and is a standard information-
+retrieval benchmark.
+
+\paragraph{Mean reciprocal rank (MRR).} If only the position of the \emph{first}
+relevant result matters (as in question answering, where the user wants one good
+answer), MRR is ideal:
+\[
+  \text{MRR} = \frac{1}{Q} \sum_{q=1}^{Q} \frac{1}{\text{rank}_q},
+\]
+where $\text{rank}_q$ is the position of the first relevant item for query $q$.
+A first relevant hit at rank $1$ scores $1$; at rank $4$, scores $0.25$.
+
+\paragraph{Normalized discounted cumulative gain (NDCG).} When relevance is
+\emph{graded} (not just relevant/irrelevant---say, ratings from $0$ to $3$), NDCG
+is the metric of choice. The \emph{discounted cumulative gain} at cutoff $k$
+applies a logarithmic positional discount so that gains earned lower in the list
+count for less:
+\[
+  \text{DCG@}k = \sum_{i=1}^{k} \frac{2^{\text{rel}_i} - 1}{\log_2(i + 1)}.
+\]
+Dividing by the \emph{ideal} DCG (the DCG of the best possible ordering) yields
+NDCG@$k \in [0, 1]$, comparable across queries with different numbers of relevant
+items:
+\[
+  \text{NDCG@}k = \frac{\text{DCG@}k}{\text{IDCG@}k}.
+\]
+
+\begin{example}[Choosing a ranking metric]
+For a web search where users scan several results and relevance is graded, NDCG
+captures both order and grade. For a ``feeling lucky'' single-answer system, MRR
+is more faithful to the user's experience. For a recommender where you display a
+fixed shelf of $k$ items, precision@$k$ and recall@$k$ speak directly to that
+shelf.
+\end{example}
+
+\section{Probability Calibration}
+\label{sec:calibration}
+
+A classifier can rank examples perfectly (AUC $= 1$) yet output probabilities
+that are numerically meaningless. In many applications---medical risk, expected
+value in a bet, deciding among actions with different payoffs---we need the
+\emph{numbers} to be trustworthy, not just the order. This is calibration.
+
+\begin{definition}[Calibration]
+A model is \emph{calibrated} if, among all instances assigned predicted
+probability $p$, the observed frequency of the positive class is $p$. Formally,
+\[
+  \Prob\bigl(y = 1 \mid \hat{p}(x) = p\bigr) = p \quad \text{for all } p \in [0,1].
+\]
+\end{definition}
+
+\paragraph{Reliability diagrams.} To assess calibration visually, bin predictions
+by their predicted probability and plot, for each bin, the mean predicted
+probability ($x$-axis) against the observed positive frequency ($y$-axis). Perfect
+calibration lies on the diagonal $y = x$. A curve sagging below the diagonal
+means the model is \emph{overconfident} (predicts higher probabilities than
+warranted); a curve bowing above means it is \emph{underconfident}. Neural
+networks are notoriously overconfident, pushing probabilities toward $0$ and $1$.
+
+\begin{definition}[Brier score]
+The Brier score is the mean squared error between predicted probabilities and
+binary outcomes:
+\[
+  \text{Brier} = \frac{1}{n} \sum_{i=1}^{n} \bigl(\hat{p}_i - y_i\bigr)^2.
+\]
+\end{definition}
+
+Lower is better. The Brier score is a \emph{proper scoring rule}: it is minimized
+in expectation by reporting the true probabilities, so it cannot be gamed by
+hedging. It decomposes into calibration and refinement (sharpness) components,
+rewarding models that are both correct on average and confident when they should
+be.
+
+\begin{definition}[Expected calibration error]
+Partition predictions into $M$ bins $B_1, \dots, B_M$. The ECE is the average gap
+between confidence and accuracy, weighted by bin size:
+\[
+  \text{ECE} = \sum_{m=1}^{M} \frac{\abs{B_m}}{n}
+    \,\bigl\lvert \text{acc}(B_m) - \text{conf}(B_m) \bigr\rvert,
+\]
+where $\text{acc}(B_m)$ is the observed accuracy and $\text{conf}(B_m)$ the mean
+predicted probability in bin $m$.
+\end{definition}
+
+ECE is a single scalar summary of the reliability diagram's deviation from the
+diagonal. It depends on the binning scheme and can hide compensating errors (an
+overconfident bin and an underconfident bin can cancel), so it complements rather
+than replaces the diagram.
+
+\subsection{Recalibration Methods}
+
+When a model discriminates well but is miscalibrated, we can fit a
+\emph{post-hoc} transformation of its scores on a held-out calibration set,
+leaving the underlying ranking untouched.
+
+\paragraph{Platt scaling.} Fit a logistic regression that maps the raw score
+$s$ to a probability, $\hat{p} = \sigma(a s + b)$, learning $a, b$ on the
+calibration set. It is simple, low-variance, and works well when the miscalibration
+is roughly sigmoidal---but it assumes a specific parametric shape.
+
+\paragraph{Isotonic regression.} Fit a non-parametric, non-decreasing (monotone)
+mapping from score to probability. It is far more flexible than Platt scaling and
+can correct arbitrary monotone distortions, but it needs more calibration data
+and can overfit on small sets.
+
+\paragraph{Temperature scaling.} For neural networks, divide the logits by a
+single learned scalar $T > 0$ before the softmax:
+$\hat{p} = \operatorname{softmax}(z / T)$. A temperature $T > 1$ softens the
+distribution (reduces overconfidence); $T = 1$ leaves it unchanged. With just one
+parameter it cannot change the arg-max (so accuracy is preserved) and rarely
+overfits, which makes it the standard, remarkably effective fix for deep-network
+overconfidence.
+
+\begin{keyidea}
+Calibration and discrimination are distinct. A model can rank perfectly yet be
+badly calibrated, and recalibration (Platt, isotonic, temperature) improves the
+numbers without touching the ranking. Always calibrate on data disjoint from
+both training and test.
+\end{keyidea}
+
+\section{Statistical Significance and Uncertainty}
+\label{sec:significance}
+
+A metric computed on a finite test set is an estimate, not the truth. Reporting
+``model A scores $0.83$, model B scores $0.81$'' without uncertainty invites
+false conclusions: the difference may be noise. Responsible evaluation quantifies
+uncertainty and tests whether observed differences are real.
+
+\subsection{Bootstrap Confidence Intervals}
+
+The bootstrap estimates the sampling distribution of a metric by resampling the
+test set with replacement.
+
+\begin{definition}[Bootstrap]
+Given a test set of size $n$, draw $B$ resamples, each of size $n$ sampled with
+replacement. Compute the metric on each resample to obtain
+$\hat{\theta}_1, \dots, \hat{\theta}_B$. A $95\%$ percentile confidence interval
+is the interval between the $2.5$th and $97.5$th percentiles of these values.
+\end{definition}
+
+The bootstrap requires no distributional assumptions and works for arbitrary
+metrics (AUC, F1, NDCG) for which no closed-form standard error exists. It
+answers ``how much would this metric wobble if I had drawn a different test set
+of the same size?''
+
+\subsection{Comparing Two Models}
+
+To compare models, examine their differences on the \emph{same} examples---a
+paired analysis, which cancels the variance due to example difficulty.
+
+\paragraph{Paired $t$-test.} When comparing a continuous per-example metric (or
+per-fold scores in cross-validation), the paired $t$-test assesses whether the
+mean difference is significantly nonzero. It assumes roughly normal differences.
+A caution specific to CV: because cross-validation folds share training data,
+the fold scores are correlated, which violates the independence the ordinary
+$t$-test assumes and makes it \emph{anti-conservative} (too eager to declare
+significance). Corrected variants exist for this setting.
+
+\paragraph{McNemar's test.} For comparing two classifiers on the same test set,
+McNemar's test focuses on the examples where the models \emph{disagree}. Let
+$b$ be the number of examples model A gets right and B gets wrong, and $c$ the
+reverse. Under the null hypothesis that the two are equally accurate, $b$ and
+$c$ should be balanced:
+\[
+  \chi^2 = \frac{(\abs{b - c} - 1)^2}{b + c},
+\]
+compared to a $\chi^2$ distribution with one degree of freedom. The concordant
+cases (both right, both wrong) are irrelevant---only the disagreements carry
+information about which model is better.
+
+\subsection{Multiple Comparisons}
+
+When you test many hypotheses---comparing $m$ models pairwise, or slicing
+performance across many subgroups---some ``significant'' results will appear by
+chance alone. At the $\alpha = 0.05$ level, testing $20$ true nulls yields, on
+average, one spurious ``discovery.'' Corrections restore control: the
+\emph{Bonferroni} correction tests each hypothesis at $\alpha / m$ (simple,
+conservative), while procedures controlling the \emph{false discovery rate}
+(e.g.\ Benjamini--Hochberg) are more powerful when many tests are performed.
+
+\begin{keyidea}
+Two numbers being different is not the same as a difference being real. Report
+confidence intervals, use paired tests on shared examples, respect the
+correlation induced by CV folds, and correct for multiple comparisons. A tiny
+gap on a small test set is usually noise.
+\end{keyidea}
+
+\section{Learning Curves and Validation Curves}
+\label{sec:curves}
+
+Beyond a single performance number, plotting how performance changes with data
+size or model complexity is one of the most powerful diagnostic tools available.
+
+\paragraph{Learning curves.} A learning curve plots training and validation error
+as a function of the number of training examples. Their shapes diagnose the
+bias--variance regime:
+\begin{itemize}
+  \item \textbf{High bias (underfitting):} training and validation errors
+    converge to a similar, high value. Both plateau; adding more data does not
+    help because the model class is too simple. The remedy is a more expressive
+    model or better features.
+  \item \textbf{High variance (overfitting):} a large gap persists between low
+    training error and high validation error. Here more data \emph{does} help
+    (the gap narrows as data grows), as do regularization and simplification.
+\end{itemize}
+
+\paragraph{Validation curves.} A validation curve fixes the dataset and varies a
+single hyperparameter (regularization strength, tree depth, polynomial degree),
+plotting training and validation error against it. Typically training error
+decreases monotonically with complexity while validation error is U-shaped:
+falling as the model gains needed flexibility, then rising as it begins to
+overfit. The minimum of the validation curve identifies the sweet spot.
+
+\begin{example}[Reading the curves]
+Suppose a decision tree shows training accuracy climbing toward $1.0$ as depth
+increases while validation accuracy peaks at depth $6$ then declines. The
+widening gap past depth $6$ is the signature of variance: the tree is memorizing.
+Choose depth $6$, or add regularization (pruning, minimum-leaf-size) to flatten
+the overfitting tail.
+\end{example}
+
+\section{Ablations, Error Analysis, and Slicing}
+\label{sec:ablation-error}
+
+Aggregate metrics tell you \emph{how much} a model succeeds; they do not tell you
+\emph{why} it works or \emph{where} it fails. Three practices fill that gap.
+
+\paragraph{Ablation studies.} An ablation removes or disables one component of a
+system---a feature group, a preprocessing step, a loss term, a model
+module---and measures the change in performance. Systematically ablating
+components attributes credit: it reveals which parts actually contribute and
+which are dead weight. Ablations are the standard way to justify design choices
+and to guard against the illusion that a complicated pipeline earns its
+complexity.
+
+\paragraph{Error analysis.} Rather than only reading summary numbers, inspect the
+actual mistakes. Sample the misclassified (or high-error) examples and categorize
+them: Are the labels wrong? Is one class systematically confused with another? Do
+errors cluster around a particular input pattern (short texts, dark images,
+out-of-vocabulary tokens)? This qualitative work routinely surfaces
+data-quality problems and concrete, high-leverage fixes that no scalar metric
+would reveal.
+
+\paragraph{Slicing across subgroups.} A single aggregate metric can conceal wildly
+uneven performance. A model with $92\%$ overall accuracy might achieve $95\%$ on
+the majority subgroup and $60\%$ on a minority one. \emph{Slicing}---computing
+metrics separately across meaningful subgroups (demographics, device types, input
+length, geographies)---exposes such disparities. This is essential both for
+fairness (a model must not systematically underperform for protected groups) and
+for reliability (the worst slice often predicts real-world failures better than
+the average).
+
+\begin{keyidea}
+The average is not the story. Ablate to learn what matters, read the errors to
+learn why they happen, and slice to learn for whom the model fails. A model with
+excellent aggregate metrics can still be unacceptable on the slice that matters
+most.
+\end{keyidea}
+
+\section{Common Evaluation Pitfalls}
+\label{sec:pitfalls}
+
+We close with the failure modes that most often turn a promising evaluation into
+a misleading one. Every one produces numbers that look better in the lab than in
+deployment.
+
+\paragraph{Data leakage.} Leakage is the contamination of the evaluation by
+information that would not be available at prediction time, and it is the single
+most common cause of results that fail to reproduce in production. Canonical
+forms:
+\begin{itemize}
+  \item \textbf{Preprocessing leakage:} fitting a scaler, imputer, feature
+    selector, or PCA on the full dataset \emph{before} splitting, so statistics
+    from the test set leak into training. The fix is to fit all preprocessing
+    \emph{inside} the cross-validation loop, on training folds only---package the
+    steps into a pipeline so this is automatic.
+  \item \textbf{Target leakage:} including a feature that is a proxy for, or
+    computed from, the target (e.g.\ a ``final diagnosis code'' when predicting
+    diagnosis). Such features yield spectacular offline scores and are useless or
+    unavailable in practice.
+  \item \textbf{Group and temporal leakage:} splitting so that correlated records
+    (same patient, overlapping time windows) straddle train and test. Use
+    group-aware and time-aware splits (Section~\ref{sec:cv-structured}).
+  \item \textbf{Duplicate leakage:} near-duplicate records appearing on both
+    sides of the split.
+\end{itemize}
+
+\paragraph{Distribution shift.} The i.i.d.\ assumption underpinning all our
+estimates is frequently violated between the time a model is trained and the time
+it is used. \emph{Covariate shift} changes the input distribution, \emph{label
+shift} changes class prevalence, and \emph{concept drift} changes the very
+relationship $\Prob(y \mid x)$. A model validated on last year's data can degrade
+silently as the world moves. Robust practice includes evaluating on the most
+recent data, monitoring performance continuously after deployment, and stress-
+testing on plausible shifted distributions.
+
+\paragraph{Goodhart's law.} ``When a measure becomes a target, it ceases to be a
+good measure.'' Once a metric is optimized hard enough, the model finds shortcuts
+that improve the metric without improving the underlying goal---exploiting label
+artifacts, gaming a proxy, or overfitting to a benchmark's quirks. The defense is
+to use multiple complementary metrics, keep the true objective in mind, and
+periodically re-examine whether the metric still tracks what you care about.
+
+\paragraph{Metric--task mismatch.} Perhaps the most insidious pitfall is
+optimizing a metric that does not reflect the real objective. Accuracy on an
+imbalanced problem, RMSE when a few large errors are tolerable but small biases
+are not, AUC when you actually need calibrated probabilities, an offline ranking
+metric when the deployed system's success is measured by user engagement---in
+each case a model can top the chosen metric while failing the actual task. Choose
+the metric \emph{first}, deriving it from the decision the model will inform and
+the costs of different errors, and only then optimize.
+
+\begin{remark}
+These pitfalls share a root cause: a mismatch between the conditions under which
+the model is \emph{evaluated} and the conditions under which it will be
+\emph{used}. Every technique in this chapter---held-out test sets touched once,
+structure-aware cross-validation, cost-aware metrics, uncertainty quantification,
+slicing, and post-deployment monitoring---is ultimately an effort to close that
+gap and make our offline numbers a faithful forecast of real-world performance.
+\end{remark}

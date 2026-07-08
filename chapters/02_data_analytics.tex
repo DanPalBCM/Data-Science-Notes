@@ -1,0 +1,1049 @@
+\chapter{Data Analytics and Exploratory Analysis}
+\label{ch:analytics}
+
+Before we can model anything, we have to understand what we are looking at.
+Data analytics is the discipline of turning raw records into defensible
+statements about the world: what happened, why it happened, what is likely to
+happen next, and what we ought to do about it. Exploratory data analysis (EDA)
+is the craft at the heart of that discipline---the patient, skeptical
+interrogation of a dataset before any predictive model is trained. This chapter
+develops both the conceptual scaffolding (the analytics lifecycle, the taxonomy
+of data, the vocabulary of descriptive statistics) and the practical skills (
+visualization, statistical inference, querying, and communication) that let you
+move from a spreadsheet to a decision without fooling yourself along the way.
+
+The recurring theme is discipline against self-deception. Numbers are
+persuasive, plots are seductive, and a low $p$-value feels like a discovery. A
+good analyst treats each of these as a hypothesis to be stress-tested, not a
+conclusion to be trusted. We will spend as much time on the ways analysis goes
+wrong---sampling bias, Simpson's paradox, $p$-hacking, misleading charts---as on
+the techniques themselves, because in practice the failures are more common and
+more expensive than the successes are rare.
+
+\section{The Data Analytics Lifecycle}
+\label{sec:lifecycle}
+
+Real analytics work is iterative, but it is useful to name its phases. A common
+decomposition runs: \emph{question}, \emph{collect}, \emph{clean},
+\emph{explore}, \emph{model}, and \emph{communicate}. These are not a waterfall;
+you will loop back constantly. But naming them helps you notice when you have
+skipped one---and the most frequently skipped phase, question formulation, is
+the one whose omission is most fatal.
+
+\begin{description}[leftmargin=1.4em,style=nextline]
+  \item[Question.] State the decision the analysis is meant to inform, and the
+        specific quantity that would inform it. ``Are our users happy?'' is not
+        a question an analysis can answer; ``Did 30-day retention change after
+        the March redesign, and by how much?'' is. A sharp question constrains
+        every later choice: which data to collect, which population to sample,
+        which estimand to compute.
+  \item[Collect.] Acquire the data, from logs, databases, surveys, sensors,
+        purchased feeds, or experiments. Record \emph{provenance}: where each
+        field came from, how it was measured, and what could bias it. The most
+        dangerous datasets are the ones whose collection process you do not
+        understand.
+  \item[Clean.] Handle missing values, correct types, reconcile units, remove
+        duplicates, and repair encoding errors. This is treated in depth in
+        Chapter~\ref{ch:preprocessing}; here we simply flag that cleaning
+        decisions are analytical decisions and must be documented.
+  \item[Explore.] Compute summaries, plot distributions and relationships, hunt
+        for outliers and structure. This is EDA, the subject of
+        Section~\ref{sec:eda}.
+  \item[Model.] Fit descriptive or predictive models, estimate effects, quantify
+        uncertainty. For analytics this may be as simple as a regression or a
+        difference of means; the machine-learning machinery of later chapters is
+        one end of a continuum.
+  \item[Communicate.] Translate findings into a decision. A result that is not
+        communicated in terms the decision-maker can act on has, for practical
+        purposes, not been produced.
+\end{description}
+
+\begin{keyidea}
+The lifecycle is a loop, not a line. Insight from the explore phase routinely
+sends you back to collect more data or sharpen the question. Budget time for the
+loop, not just one pass through it.
+\end{keyidea}
+
+\subsection{Four Kinds of Analytics}
+
+A widely used taxonomy, popularized by Gartner, arranges analytics by the
+question it answers and by its difficulty and value.
+
+\begin{description}[leftmargin=1.4em,style=nextline]
+  \item[Descriptive] --- \emph{What happened?} Summaries of the past: totals,
+        averages, trends, dashboards. Most business reporting lives here.
+  \item[Diagnostic] --- \emph{Why did it happen?} Drilling into descriptive
+        results to find causes: segmentation, correlation analysis, root-cause
+        investigation, cohort comparison.
+  \item[Predictive] --- \emph{What will happen?} Forecasting and classification
+        using statistical or machine-learning models: churn scores, demand
+        forecasts, risk models.
+  \item[Prescriptive] --- \emph{What should we do?} Recommending actions,
+        typically by combining prediction with optimization or causal reasoning:
+        pricing engines, routing, treatment policies.
+\end{description}
+
+Each level presupposes the ones below it and generally demands more data, more
+modeling sophistication, and stronger assumptions. Prescriptive analytics in
+particular requires \emph{causal} claims (``if we lower the price, sales will
+rise''), which observational descriptive data usually cannot license on their
+own---a point we return to in Section~\ref{sec:corr-cause}. A mature analytics
+practice does not chase the prescriptive tier prematurely; a reliable
+descriptive dashboard that people actually trust is worth more than a
+prescriptive model built on sand.
+
+\begin{example}[Climbing the ladder]
+A subscription streaming service notices monthly revenue fell 4\%
+(\emph{descriptive}). Segmenting reveals the drop is concentrated among users who
+joined during a promotion and churned when it ended (\emph{diagnostic}). A model
+trained on early engagement signals predicts which current promotional users are
+at high churn risk (\emph{predictive}). An optimizer then decides which of them
+to target with a retention offer, given a fixed budget and estimated treatment
+effects (\emph{prescriptive}). Each step required the previous one to be
+trustworthy.
+\end{example}
+
+\section{Types of Data and Their Sources}
+\label{sec:types}
+
+The single most consequential early question about a variable is: \emph{what
+kind of thing is it?} The answer determines which summaries, plots, and tests
+are meaningful. Applying the mean to a categorical code, or a bar chart to a
+continuous density, is not merely inelegant---it produces statements that are
+literally meaningless.
+
+\subsection{Structured, Semi-Structured, and Unstructured}
+
+\emph{Structured} data lives in a fixed schema: rows and columns, with each
+column having a declared type. Relational tables and well-formed CSV files are
+the canonical examples, and the split-apply-combine and SQL tools of
+Section~\ref{sec:sql} are built for them. \emph{Semi-structured} data carries its
+own schema loosely---JSON documents, XML, log lines---with fields that may be
+nested, optional, or vary from record to record. \emph{Unstructured} data has no
+predetermined schema: free text, images, audio, video. The boundary is
+practical rather than absolute; increasingly, unstructured data is made analyzable
+by \emph{embedding} it into structured numeric vectors (Chapters~\ref{ch:deeplearning}
+and~\ref{ch:frontier}). Estimates that ``80--90\% of enterprise data is
+unstructured'' should be read as folklore rather than measurement, but they
+capture a real truth: the majority of the information around us does not arrive
+in tidy tables.
+
+\subsection{Scales of Measurement}
+
+Stevens's classical typology distinguishes four measurement \emph{scales},
+ordered by how much structure the numbers carry.
+
+\begin{definition}[Measurement scales]
+\label{def:scales}
+\hfill
+\begin{itemize}
+  \item \textbf{Nominal.} Unordered categories; only equality is meaningful.
+        Examples: country, blood type, device model. Permissible summaries:
+        counts, mode, contingency tables.
+  \item \textbf{Ordinal.} Ordered categories with unknown or unequal spacing.
+        Examples: survey responses (poor/fair/good), education level, pain
+        scores. Permissible: median, quantiles, rank correlations; differences
+        are \emph{not} meaningful.
+  \item \textbf{Interval.} Ordered, with equal spacing but no true zero.
+        Examples: temperature in Celsius, calendar year. Differences are
+        meaningful; ratios are not (20\,\textdegree C is not ``twice as hot'' as
+        10\,\textdegree C).
+  \item \textbf{Ratio.} Interval scale with a meaningful zero, so ratios are
+        defined. Examples: length, mass, count, duration, income. All arithmetic
+        is meaningful.
+\end{itemize}
+\end{definition}
+
+The scale dictates the mathematics. You may compute the mean of ratio and
+interval data; for ordinal data the median is the strongest center you can
+justify; for nominal data only the mode. A frequent and costly error is to treat
+a coded ordinal variable (say, ``satisfaction'' from 1 to 5) as if it were ratio
+and average it---this can be pragmatically useful but rests on an assumption of
+equal spacing that should be made explicit and defended, not smuggled in.
+
+A related distinction cuts across scale: \emph{discrete} variables take values
+in a countable set (counts, categories), while \emph{continuous} variables can
+in principle take any value in an interval (heights, times). Discreteness
+governs whether a histogram or a bar chart is appropriate, and whether a
+probability mass or density function is the right model.
+
+\begin{remark}[Beware the numeric disguise]
+An identifier stored as an integer---a zip code, a customer ID, a route
+number---is nominal data wearing a numeric costume. Averaging zip codes is a
+classic beginner's error that survives into production systems more often than
+one would hope. Always ask what a number \emph{means}, not merely what type it is
+stored as.
+\end{remark}
+
+\subsection{Data Sources}
+
+Data reaches the analyst through several channels, each with characteristic
+biases:
+
+\begin{itemize}
+  \item \textbf{Operational databases and application logs}---high volume, close
+        to ground truth, but shaped by the application's logging decisions
+        (events that were never logged simply do not exist for you).
+  \item \textbf{Data warehouses and lakes}---consolidated, cleaned, and modeled
+        stores designed for analytics, often at the cost of some fidelity to the
+        raw source.
+  \item \textbf{Surveys and instruments}---designed collection, with control over
+        what is measured, but exposed to nonresponse and self-report bias.
+  \item \textbf{Third-party and public data}---census, market feeds, open
+        datasets; convenient but with provenance you did not control.
+  \item \textbf{Experiments}---data generated under a design you chose
+        (Section~\ref{sec:inference}), the gold standard for causal claims.
+\end{itemize}
+
+\begin{keyidea}
+The way data was generated is part of the data. An analysis that ignores the
+data-generating process---who was included, what was logged, what was
+measured---can be arbitrarily wrong no matter how sophisticated the modeling.
+\end{keyidea}
+
+\section{Descriptive Statistics}
+\label{sec:descriptive}
+
+Descriptive statistics compress a variable into a handful of numbers that
+capture its center, spread, and shape. Throughout, let $x_1,\dots,x_n$ denote
+$n$ observed values of a variable, and let $x_{(1)}\le\cdots\le x_{(n)}$ denote
+the same values sorted (the \emph{order statistics}).
+
+\subsection{Central Tendency}
+
+The three classical measures of center answer ``what is a typical value?''
+differently.
+
+\begin{itemize}
+  \item The \textbf{mean} $\bar{x}=\frac{1}{n}\sum_{i=1}^n x_i$ is the balance
+        point; it minimizes the sum of squared deviations,
+        $\bar{x}=\argmin_{c}\sum_i (x_i-c)^2$. It uses every value but is
+        exquisitely sensitive to extreme ones.
+  \item The \textbf{median} $\tilde{x}$ is the middle order statistic
+        ($x_{((n+1)/2)}$ for odd $n$, the average of the two central values for
+        even $n$). It minimizes the sum of \emph{absolute} deviations,
+        $\tilde{x}\in\argmin_c\sum_i\abs{x_i-c}$, and is unmoved by extreme
+        values.
+  \item The \textbf{mode} is the most frequent value (or the peak of a density).
+        It is the only center defined for nominal data and the natural summary
+        for multimodal distributions.
+\end{itemize}
+
+For a symmetric unimodal distribution the three coincide. When they diverge, the
+direction of divergence is itself informative: for a right-skewed variable such
+as income, $\text{mode}<\text{median}<\text{mean}$, and reporting only the mean
+overstates the typical case---which is precisely why ``mean income'' and
+``median income'' tell such different political stories.
+
+\begin{example}[Why the median resists]
+Consider salaries (in thousands) $\{40,45,50,55,60\}$: mean and median both
+equal $50$. Now the CEO joins at $5000$: the set becomes
+$\{40,45,50,55,60,5000\}$. The median moves only to $52.5$, but the mean leaps
+to $875$. Reporting the mean here would be technically correct and practically
+dishonest.
+\end{example}
+
+\subsection{Dispersion}
+
+Spread answers ``how much do values vary?''
+
+\begin{align}
+\text{variance:}\quad & s^2 = \frac{1}{n-1}\sum_{i=1}^n (x_i-\bar{x})^2, \\
+\text{standard deviation:}\quad & s = \sqrt{s^2}, \\
+\text{range:}\quad & x_{(n)}-x_{(1)}, \\
+\text{IQR:}\quad & \mathrm{IQR}=Q_3-Q_1,
+\end{align}
+where $Q_1$ and $Q_3$ are the first and third quartiles. The divisor $n-1$
+(Bessel's correction) makes $s^2$ an unbiased estimator of the population
+variance $\sigma^2$; intuitively, we ``spend'' one degree of freedom estimating
+$\bar{x}$. Standard deviation shares the units of the data, which is why it is
+usually preferred to variance for reporting. When comparing spread across
+variables on different scales, the dimensionless \textbf{coefficient of
+variation} $\mathrm{CV}=s/\bar{x}$ is useful (for ratio data with
+$\bar{x}>0$).
+
+\subsection{Quantiles}
+
+The $q$-th \textbf{quantile} (for $q\in[0,1]$) is a value below which a fraction
+$q$ of the data lies. Quantiles at $q=0.25,0.5,0.75$ are the quartiles; at
+multiples of $0.01$, percentiles. Quantiles are scale-free in a useful sense
+(they respect any monotone transformation) and are the raw material of box
+plots, of robust dispersion measures, and of the five-number summary
+$(x_{(1)},Q_1,\tilde{x},Q_3,x_{(n)})$. A subtlety worth knowing: there are
+several conventions for interpolating quantiles when $qn$ is not an integer, and
+different software packages default to different ones, so quantile values can
+disagree slightly across tools.
+
+\subsection{Shape: Skewness and Kurtosis}
+
+Beyond center and spread, the \emph{shape} of a distribution is summarized by
+standardized moments.
+
+\begin{definition}[Skewness and kurtosis]
+For a random variable $X$ with mean $\mu$ and standard deviation $\sigma$,
+\begin{equation}
+\text{skewness}=\E\!\left[\left(\frac{X-\mu}{\sigma}\right)^{3}\right],
+\qquad
+\text{kurtosis}=\E\!\left[\left(\frac{X-\mu}{\sigma}\right)^{4}\right].
+\end{equation}
+\emph{Excess kurtosis} subtracts $3$, the kurtosis of a normal distribution, so
+that the normal has excess kurtosis zero.
+\end{definition}
+
+\textbf{Skewness} measures asymmetry: positive (right) skew has a long right tail
+(income, city sizes, wait times); negative (left) skew has a long left tail
+(exam scores near a ceiling). \textbf{Kurtosis} measures tailedness relative to
+the normal: high excess kurtosis (\emph{leptokurtic}) means heavier tails and a
+sharper peak, signalling that extreme events are more common than a Gaussian
+would predict---a fact of enormous consequence in finance and risk. These
+moment-based measures are, however, extremely sensitive to outliers (they raise
+deviations to the third and fourth power), so treat them as descriptive hints
+rather than robust conclusions.
+
+\subsection{Robust Statistics}
+\label{sec:robust}
+
+A statistic is \emph{robust} if a small fraction of arbitrary contamination
+changes it only slightly. The \emph{breakdown point} formalizes this: it is the
+fraction of the sample that can be corrupted before the estimator can be driven
+to an arbitrary value. The mean has breakdown point $0$ (a single infinite
+observation sends it to infinity); the median has breakdown point $50\%$, the
+best possible.
+
+\begin{definition}[Median absolute deviation]
+The median absolute deviation is
+\begin{equation}
+\mathrm{MAD} = \operatorname{median}_i\bigl(\abs{x_i - \tilde{x}}\bigr).
+\end{equation}
+To make it a consistent estimator of $\sigma$ for normal data, one scales it:
+$\hat\sigma = 1.4826\,\mathrm{MAD}$.
+\end{definition}
+
+The robust triad---\emph{median} for center, \emph{IQR} or \emph{MAD} for
+spread---should be your default when data may contain outliers, heavy tails, or
+recording errors, which in practice is nearly always. Report the robust and
+classical summaries together: a large gap between mean and median, or between
+$s$ and $1.4826\,\mathrm{MAD}$, is itself a diagnostic that something in the tail
+deserves attention.
+
+\begin{keyidea}
+When in doubt, prefer robust summaries (median, IQR, MAD). The mean and standard
+deviation are optimal for clean Gaussian data and dangerous for everything else.
+\end{keyidea}
+
+\section{Exploratory Data Analysis}
+\label{sec:eda}
+
+EDA, in John Tukey's original framing, is an attitude before it is a toolkit: the
+analyst adopts the stance of a detective, using graphs and simple summaries to
+let the data reveal structure, anomalies, and surprises \emph{before} committing
+to a model. Confirmatory analysis tests hypotheses; exploratory analysis
+generates them. Keeping the two mentally separate is essential, because a
+hypothesis discovered by rummaging through data and then ``tested'' on the same
+data is not tested at all (Section~\ref{sec:pvalues}).
+
+\subsection{Univariate Analysis}
+
+Start one variable at a time. For a \emph{numeric} variable, examine its
+distribution with a histogram or kernel density estimate, its summary via the
+five-number summary and mean/standard deviation, and its extremes. Ask: Is it
+unimodal or multimodal? Symmetric or skewed? Are there implausible values (a
+negative age, a $999$ sentinel for missing)? For a \emph{categorical} variable,
+tabulate the frequency of each level and note rare categories, unexpected levels,
+and the prevalence of missingness. Univariate analysis is where most data-quality
+problems first surface.
+
+\subsection{Bivariate and Multivariate Analysis}
+
+Next examine pairs and groups of variables. The right tool depends on the types
+involved:
+
+\begin{center}
+\begin{tabular}{@{}lll@{}}
+\toprule
+\textbf{Variable 1} & \textbf{Variable 2} & \textbf{Typical tools} \\
+\midrule
+numeric & numeric & scatter plot, correlation, regression \\
+numeric & categorical & grouped box/violin plots, group means \\
+categorical & categorical & contingency table, mosaic plot, $\chi^2$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Multivariate analysis extends this to many variables at once. A
+\emph{correlation matrix} (rendered as a heatmap) surveys all pairwise linear
+relationships; a \emph{scatterplot matrix} shows every bivariate scatter on one
+page; \emph{faceting} (small multiples) conditions a plot on the levels of a
+third variable, often revealing interactions the marginal view hides. When
+dimensionality is high, projection methods such as PCA
+(Chapter~\ref{ch:classical}) compress the structure into a viewable few
+dimensions.
+
+\subsection{Correlation versus Causation}
+\label{sec:corr-cause}
+
+The most repeated warning in all of statistics is also the most repeatedly
+ignored: \emph{correlation does not imply causation}. Two variables can move
+together because one causes the other, because both are driven by a common cause
+(a \emph{confounder}), because of selection into the sample, or by pure chance.
+Ice-cream sales correlate with drownings not because dessert is dangerous but
+because summer heat drives both.
+
+Establishing causation requires more than association---either a randomized
+experiment (Section~\ref{sec:inference}) or careful causal modeling with
+explicit, often untestable assumptions. In EDA we are usually hunting for
+associations \emph{worth} investigating causally, not proving causation.
+Discipline lies in labelling your findings honestly: an EDA that reports ``$X$
+is associated with $Y$'' invites the right follow-up, while one that reports
+``$X$ drives $Y$'' invites an expensive mistake.
+
+\subsection{Simpson's Paradox}
+\label{sec:simpson}
+
+Simpson's paradox is the unsettling phenomenon in which an association present in
+every subgroup \emph{reverses} when the subgroups are aggregated. It is the
+single most important reason to distrust marginal summaries.
+
+\begin{example}[Simpson's paradox]
+A hospital compares two treatments. Aggregated, Treatment A has a higher recovery
+rate than Treatment B. But patients were not assigned at random: A was given
+mostly to mild cases and B mostly to severe cases. When we split by severity, B
+outperforms A among mild patients \emph{and} among severe patients. The
+aggregate favored A only because A treated an easier population. Severity is a
+confounder, and conditioning on it reverses the conclusion.
+\end{example}
+
+The lesson is not that disaggregation always wins---sometimes the aggregate is
+the correct estimand---but that the choice of whether to condition on a variable
+is a causal decision that summary statistics cannot make for you. The paradox is
+resolved not by more arithmetic but by a model of how the data were generated.
+
+\subsection{Outlier Detection}
+\label{sec:outliers}
+
+An \emph{outlier} is an observation far from the bulk of the data. It may be an
+error (a mistyped value, a sensor glitch), a member of a different population
+(fraud among legitimate transactions), or a genuine but rare event (a market
+crash). The correct response depends entirely on which it is---so the goal of
+detection is to \emph{flag for investigation}, never to delete automatically.
+
+Common univariate rules:
+
+\begin{itemize}
+  \item \textbf{$z$-score rule.} Flag $x_i$ if $\abs{x_i-\bar{x}}/s > 3$. Simple,
+        but it uses the non-robust mean and standard deviation, which the
+        outliers themselves inflate---so extreme outliers can mask each other.
+  \item \textbf{Robust $z$-score.} Replace mean and $s$ with median and
+        $1.4826\,\mathrm{MAD}$; far more reliable under contamination.
+  \item \textbf{Tukey's fences.} Flag points below $Q_1-1.5\,\mathrm{IQR}$ or
+        above $Q_3+1.5\,\mathrm{IQR}$ (the ``whiskers'' of a box plot); the
+        multiplier $3$ marks ``far'' outliers.
+\end{itemize}
+
+In multiple dimensions an observation can be an outlier without any single
+coordinate being extreme---an adult who is $1.5$\,m tall and weighs $120$\,kg is
+unremarkable on each axis but unusual jointly. Multivariate detection uses
+distances such as the \textbf{Mahalanobis distance}
+$D^2 = (\vect{x}-\vect{\mu})\T \Sigma^{-1} (\vect{x}-\vect{\mu})$, which accounts
+for the covariance structure, or model-based methods such as isolation forests
+and local outlier factor (Chapter~\ref{ch:special}).
+
+\begin{keyidea}
+Never delete outliers reflexively. First ask why the point is there. An outlier
+is a question, not a nuisance---and sometimes it is the most valuable point in
+the dataset.
+\end{keyidea}
+
+\section{Data Visualization Principles}
+\label{sec:viz}
+
+A well-chosen graphic communicates in a glance what a table of numbers hides.
+Visualization serves two distinct goals that call for different designs:
+\emph{exploratory} graphics are for the analyst (fast, disposable, dense) while
+\emph{explanatory} graphics are for the audience (polished, focused, annotated).
+Confusing the two---showing a raw exploratory dump to an executive, or
+over-polishing during exploration---wastes effort on both sides.
+
+\subsection{The Grammar of Graphics}
+
+Leland Wilkinson's \emph{grammar of graphics}, realized in tools such as ggplot2
+and Vega-Lite, reframes a chart not as a chart ``type'' but as a mapping. A plot
+is built from layered components:
+
+\begin{itemize}
+  \item \textbf{Data}: the table being visualized.
+  \item \textbf{Aesthetic mappings}: assignments of variables to visual channels
+        --- position ($x$, $y$), color, size, shape.
+  \item \textbf{Geometries}: the marks that represent rows --- points, bars,
+        lines, areas.
+  \item \textbf{Scales}: how data values map to channel values (linear, log,
+        color gradients).
+  \item \textbf{Facets}: splitting into small multiples by a variable.
+  \item \textbf{Coordinates and guides}: the coordinate system, axes, and
+        legends.
+\end{itemize}
+
+This decomposition is powerful because it makes the design space explicit: a
+scatter plot and a bar chart are not different tools but different geometries
+over the same grammar. Once you think in mappings, ``what chart should I use?''
+becomes ``which variables map to which channels?''---a far more answerable
+question.
+
+\subsection{Choosing a Chart}
+
+The appropriate chart follows from the question and the variable types.
+
+\begin{center}
+\begin{tabular}{@{}ll@{}}
+\toprule
+\textbf{Question / data} & \textbf{Chart} \\
+\midrule
+Distribution of one numeric variable & histogram, KDE, box, violin \\
+Comparison across a few categories & bar chart \\
+Trend over time & line chart \\
+Relationship between two numerics & scatter plot \\
+Relationship, many points & 2-D density / hexbin \\
+Matrix of pairwise values & heatmap \\
+Part-to-whole (few parts) & stacked bar (rarely, pie) \\
+Composition over time & stacked area \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Human perception ranks visual channels by how accurately we read them: position
+along a common scale is most accurate, followed by length, then angle and area,
+with color hue and saturation least accurate. This ordering (from the work of
+Cleveland and McGill) explains why bar charts beat pie charts---we compare
+lengths on a common baseline far better than angles---and why encoding an
+important quantity in area or color alone is a mistake.
+
+\subsection{Visualizing Distributions}
+
+\begin{itemize}
+  \item \textbf{Histogram.} Bins the data and shows counts. Indispensable but
+        bin-width-dependent: too few bins hide structure, too many turn signal
+        into noise. Always try several bin widths.
+  \item \textbf{Kernel density estimate (KDE).} A smooth density estimate
+        $\hat f(x)=\frac{1}{nh}\sum_i K\!\left(\frac{x-x_i}{h}\right)$ for a
+        kernel $K$ and bandwidth $h$. The bandwidth $h$ plays the role of bin
+        width and involves the same bias--variance tradeoff: small $h$ is wiggly
+        (high variance), large $h$ oversmooths (high bias). KDE can invent
+        density in impossible regions (e.g.\ below zero for a nonnegative
+        quantity), so interpret its tails with care.
+  \item \textbf{Box plot.} Draws the five-number summary and flags Tukey
+        outliers. Compact and excellent for comparing many groups side by side,
+        but it hides multimodality---two very different distributions can share a
+        box plot.
+  \item \textbf{Violin plot.} A box plot married to a mirrored KDE; it shows the
+        full shape, including multiple modes, at the cost of more ink. A
+        \emph{strip} or \emph{swarm} plot of the raw points is preferable for
+        small samples, where a density estimate is not trustworthy.
+\end{itemize}
+
+\subsection{Visualizing Relationships}
+
+The \textbf{scatter plot} is the workhorse for two numeric variables; augment it
+with a smoother (such as LOESS) to reveal trend, and use transparency or hexbin
+aggregation when overplotting turns thousands of points into an ink blob. The
+\textbf{heatmap} encodes a matrix of values as a grid of colors and is ideal for
+correlation matrices and confusion matrices; choose the color scale to match the
+data---a \emph{sequential} scale for magnitudes, a \emph{diverging} scale
+centered at a meaningful midpoint (such as zero) for signed quantities.
+
+\subsection{Common Pitfalls}
+
+Charts mislead as easily as they inform. The recurring offenders:
+
+\begin{itemize}
+  \item \textbf{Truncated axes.} Starting a bar chart's $y$-axis above zero
+        exaggerates differences; bars encode length from zero and must include
+        it. (Line charts, which encode position, may legitimately omit zero.)
+  \item \textbf{Dual axes.} Two $y$-axes on one chart let the author manufacture
+        an apparent relationship by rescaling; use with extreme caution.
+  \item \textbf{Misleading color.} Rainbow (jet) colormaps introduce false
+        boundaries because their perceived lightness is not monotone; prefer
+        perceptually uniform maps such as viridis. Always check
+        colorblind-safety.
+  \item \textbf{3-D and chartjunk.} 3-D effects on 2-D data distort areas and
+        occlude; decorative gradients, shadows, and clip art add ink without
+        information. Maximize Tufte's \emph{data-ink ratio}.
+  \item \textbf{Overplotting and aggregation traps.} Dense scatter plots hide
+        density; a single summary line can conceal Simpson-style reversals
+        (Section~\ref{sec:simpson}).
+\end{itemize}
+
+\begin{keyidea}
+A good figure has one clear message, encodes its most important quantity in
+position or length, labels its axes and units, starts bar charts at zero, and
+survives being printed in grayscale. If a reader has to consult the caption to
+grasp the point, redesign the figure.
+\end{keyidea}
+
+\section{Statistical Inference for Analytics}
+\label{sec:inference}
+
+Analytics almost never has the whole population; it has a \emph{sample} and must
+generalize. Statistical inference is the machinery for saying how far a sample
+result can be trusted. (The probabilistic foundations are developed in
+Chapter~\ref{ch:math}; here we focus on the analyst's working tools.)
+
+\subsection{Sampling and Sampling Bias}
+
+A \textbf{sampling frame} is the list from which the sample is actually drawn; it
+is often not the population you care about, and the gap between them is where
+bias lives. A \emph{simple random sample} gives every unit equal probability of
+selection; \emph{stratified} sampling samples within subgroups to guarantee
+their representation; \emph{cluster} sampling draws whole groups for convenience.
+
+\textbf{Sampling bias} arises when the probability of being in the sample is
+related to the quantity being measured, and no amount of data fixes it---a
+biased sample of ten million is more confidently wrong than an unbiased sample of
+a thousand. Classic forms:
+
+\begin{itemize}
+  \item \textbf{Selection bias}: the frame excludes part of the population (a
+        phone survey missing those without phones).
+  \item \textbf{Survivorship bias}: only ``survivors'' are observed (analyzing
+        only funds that still exist, or planes that returned).
+  \item \textbf{Nonresponse bias}: those who decline differ systematically from
+        those who answer.
+  \item \textbf{Self-selection}: subjects choose to participate (online reviews
+        skew toward the delighted and the furious).
+\end{itemize}
+
+\begin{example}[The 1936 Literary Digest poll]
+A magazine mailed ten million straw-poll ballots and predicted a landslide for
+Landon over Roosevelt. Roosevelt won in a landslide the other way. The frame
+(car and telephone owners) skewed wealthy, and the responders self-selected. Two
+million returned ballots could not rescue a biased frame---a permanent monument
+to the fact that size is no cure for bias.
+\end{example}
+
+\subsection{Estimation and Uncertainty}
+
+A \textbf{point estimate} (say $\bar{x}$) summarizes the sample; a
+\textbf{standard error} quantifies how much it would vary across samples. For the
+sample mean, $\mathrm{SE}(\bar{x})=s/\sqrt{n}$, the familiar $1/\sqrt{n}$ decay
+that means halving your uncertainty costs \emph{quadrupling} your sample. A
+\textbf{confidence interval} converts this into a range; a 95\% CI is a procedure
+that, across repeated sampling, contains the true parameter 95\% of the time.
+That frequentist definition is subtle and routinely misstated: a single realized
+95\% interval either contains the parameter or does not, and ``95\%'' describes
+the long-run reliability of the method, not the probability that this particular
+interval is right. When formulas are hard, the \textbf{bootstrap}---resampling
+the data with replacement and recomputing the statistic many times---estimates
+the sampling distribution empirically and is a staple of the modern analyst's
+toolkit.
+
+\subsection{A/B Testing and Experimental Design}
+
+The cleanest way to establish causation is to \emph{randomize}. In an A/B test
+(a two-arm randomized controlled trial), units are assigned at random to a
+control (A) and a treatment (B); randomization makes the groups statistically
+equivalent in expectation on \emph{all} variables, observed and unobserved, so a
+difference in outcomes can be attributed to the treatment.
+
+Good experimental design attends to several principles:
+
+\begin{itemize}
+  \item \textbf{Randomization} at the correct unit (user, session, or
+        cluster---mismatching the unit of randomization and the unit of analysis
+        biases the standard errors).
+  \item \textbf{A pre-registered primary metric} and hypothesis, fixed before
+        looking at results, to avoid cherry-picking (Section~\ref{sec:pvalues}).
+  \item \textbf{Adequate power} via a sample size computed in advance
+        (Section~\ref{sec:power}).
+  \item \textbf{Controls for interference}: network effects, contamination
+        between arms, and novelty effects that fade over time.
+  \item \textbf{Guardrail metrics} that must not degrade even if the primary
+        metric improves.
+\end{itemize}
+
+A frequent operational mistake is \emph{peeking}: repeatedly checking a running
+test and stopping as soon as it reaches significance. This inflates the false
+positive rate dramatically, because each look is another chance to cross the
+threshold by luck. Fixed-horizon tests require a predetermined sample size;
+alternatively, sequential and always-valid methods are designed to permit
+continuous monitoring honestly.
+
+\subsection{p-values and Their Misuse}
+\label{sec:pvalues}
+
+\begin{definition}[p-value]
+The $p$-value is the probability, \emph{computed under the null hypothesis
+$H_0$}, of obtaining a test statistic at least as extreme as the one observed:
+\begin{equation}
+p = \Prob\bigl(T \ge t_{\text{obs}} \,\big|\, H_0\bigr).
+\end{equation}
+\end{definition}
+
+Note carefully what the $p$-value is \emph{not}. It is not the probability that
+$H_0$ is true, nor the probability that the result is due to chance, nor one
+minus the probability the finding will replicate. It is a statement about data
+under an assumed null, nothing more. The conventional threshold $\alpha=0.05$ is
+an arbitrary convention with no basis in nature.
+
+The abuses are legion and consequential:
+
+\begin{itemize}
+  \item \textbf{$p$-hacking}: trying many analyses, subgroups, or outcome
+        definitions and reporting only those that reach $p<0.05$. With enough
+        forks, a false positive is nearly guaranteed.
+  \item \textbf{The garden of forking paths}: even without conscious cheating,
+        data-dependent analysis choices inflate false positives.
+  \item \textbf{HARKing}: hypothesizing after the results are known, then
+        presenting an exploratory finding as if it had been predicted.
+  \item \textbf{Confusing significance with importance}: with a huge $n$, a
+        trivially small, meaningless effect can be highly ``significant.''
+\end{itemize}
+
+The American Statistical Association's 2016 statement crystallized the reforms:
+report effect sizes and confidence intervals, not just $p$-values; separate
+exploratory from confirmatory analysis; and never treat $p<0.05$ as a bright line
+between truth and falsehood.
+
+\begin{keyidea}
+Statistical significance answers ``could this be noise?''---not ``does this
+matter?'' Always report the effect size and its uncertainty. A $p$-value without
+an effect size is half a result.
+\end{keyidea}
+
+\subsection{Effect Sizes}
+
+An \textbf{effect size} measures the magnitude of a phenomenon on an
+interpretable scale, independent of sample size. For a difference between two
+group means, \textbf{Cohen's $d$} standardizes by the pooled standard deviation,
+\begin{equation}
+d = \frac{\bar{x}_1 - \bar{x}_2}{s_{\text{pooled}}},
+\end{equation}
+with rough conventions of $0.2$, $0.5$, and $0.8$ for small, medium, and large
+(conventions, again, not laws). For associations, the correlation coefficient
+$r$ or $r^2$ (variance explained) serves; for contingency tables, the odds ratio
+or Cramér's $V$; for regressions, the coefficient itself in natural units.
+Whenever possible, report effects in units the decision-maker understands---
+dollars per customer, additional conversions per thousand visitors---not only in
+standardized abstractions.
+
+\subsection{Multiple-Comparison Correction}
+\label{sec:multiple}
+
+Testing many hypotheses at once inflates the chance of at least one false
+positive. If each of $m$ independent tests uses $\alpha=0.05$, the probability of
+at least one false positive (the \emph{family-wise error rate}, FWER) is
+$1-(1-0.05)^m$, which for $m=20$ already exceeds $0.64$. Two families of
+correction address this.
+
+\textbf{Bonferroni} controls the FWER by testing each hypothesis at
+$\alpha/m$. It is simple and always valid but conservative: with many tests it
+becomes so strict that real effects are missed (low power). The Holm step-down
+procedure is a uniformly more powerful variant that still controls FWER.
+
+\textbf{False discovery rate (FDR)} control, via the Benjamini--Hochberg
+procedure, instead controls the \emph{expected proportion of false positives
+among the rejections}, a more lenient and often more sensible target when many
+tests are exploratory. Sort the $p$-values $p_{(1)}\le\cdots\le p_{(m)}$, find the
+largest $k$ with $p_{(k)} \le \frac{k}{m}\alpha$, and reject the corresponding
+$k$ hypotheses.
+
+\begin{example}[Genomics and FDR]
+A study tests $20{,}000$ genes for association with a disease. Bonferroni would
+demand $p < 0.05/20000 = 2.5\times 10^{-6}$ per gene---so strict that all but the
+most dramatic signals vanish. Benjamini--Hochberg at FDR $=0.05$ instead accepts
+that roughly 5\% of the genes it flags may be false, a far more productive
+tradeoff for a screening study whose hits will be validated later.
+\end{example}
+
+\subsection{Power Analysis}
+\label{sec:power}
+
+The \textbf{power} of a test is $1-\beta$, the probability of correctly rejecting
+a false null---of detecting an effect that is really there. Four quantities are
+locked together: significance level $\alpha$ (Type I error), power $1-\beta$
+(one minus Type II error), effect size, and sample size $n$. Fix any three and
+the fourth is determined. The practical uses are two: \emph{before} an experiment,
+solve for the $n$ needed to detect the smallest effect worth caring about with,
+say, 80\% power; \emph{when interpreting} a null result, recognize that an
+underpowered study's failure to reject $H_0$ is uninformative---absence of
+evidence is not evidence of absence.
+
+\begin{remark}[Against post-hoc ``observed power'']
+Computing power \emph{after} the fact using the observed effect size adds no
+information beyond the $p$-value and can mislead. Power analysis belongs to the
+design stage, driven by the \emph{minimum effect of practical interest}, not by
+whatever the data happened to show.
+\end{remark}
+
+\section{Correlation and Association Measures}
+\label{sec:correlation}
+
+Correlation quantifies how strongly two variables move together. The choice of
+coefficient encodes an assumption about the \emph{kind} of relationship you are
+willing to detect.
+
+\subsection{Pearson, Spearman, Kendall}
+
+\textbf{Pearson's} $r$ measures \emph{linear} association:
+\begin{equation}
+r = \frac{\sum_i (x_i-\bar{x})(y_i-\bar{y})}
+         {\sqrt{\sum_i (x_i-\bar{x})^2}\,\sqrt{\sum_i (y_i-\bar{y})^2}}
+  = \frac{\Cov(X,Y)}{\sqrt{\Var(X)\Var(Y)}}.
+\end{equation}
+It lies in $[-1,1]$, equals $\pm 1$ only for an exact line, and is sensitive to
+outliers and blind to nonlinear structure. A near-zero $r$ means no \emph{linear}
+relationship---not no relationship: $Y=X^2$ over a symmetric range has $r\approx
+0$ despite perfect dependence.
+
+\textbf{Spearman's} $\rho$ is simply Pearson's $r$ applied to the \emph{ranks} of
+the data. It measures monotone association, is invariant to any monotone
+transformation, and is far more robust to outliers---making it the safer default
+for skewed or ordinal data.
+
+\textbf{Kendall's} $\tau$ measures association through \emph{concordant} versus
+\emph{discordant} pairs:
+\begin{equation}
+\tau = \frac{(\#\text{concordant}) - (\#\text{discordant})}{\binom{n}{2}}.
+\end{equation}
+It has a cleaner probabilistic interpretation than $\rho$ and behaves better in
+small samples and with many tied ranks, at higher computational cost.
+
+\begin{example}[Anscombe's quartet]
+Anscombe's four famous datasets share the same means, variances, and Pearson
+correlation ($r\approx 0.816$) yet look utterly different: one is a clean line,
+one a smooth curve, one a perfect line derailed by a single outlier, and one a
+vertical stack whose correlation is created entirely by one leverage point. The
+quartet is the definitive argument that a correlation coefficient must never be
+reported without looking at the scatter plot.
+\end{example}
+
+\subsection{Contingency Tables and the Chi-Square Test}
+
+For two \emph{categorical} variables, a \textbf{contingency table} cross-tabulates
+the joint counts $O_{ij}$. The \textbf{Pearson chi-square test} asks whether the
+two variables are independent by comparing observed counts to the counts expected
+under independence, $E_{ij} = \frac{R_i C_j}{N}$ (row total times column total
+over grand total):
+\begin{equation}
+\chi^2 = \sum_{i,j} \frac{(O_{ij}-E_{ij})^2}{E_{ij}},
+\end{equation}
+compared to a chi-square distribution with $(r-1)(c-1)$ degrees of freedom for an
+$r\times c$ table. The approximation requires reasonably large expected counts (a
+common rule of thumb is $E_{ij}\ge 5$); for small tables or sparse cells,
+Fisher's exact test is preferred. As always, a significant $\chi^2$ reports that
+an association exists, not how large it is---pair it with an effect size such as
+Cramér's $V$.
+
+\begin{keyidea}
+Match the correlation measure to the relationship: Pearson for linear, Spearman
+or Kendall for monotone or ordinal, chi-square for categorical. And always,
+always plot the data before trusting any single coefficient.
+\end{keyidea}
+
+\section{Working with Real Data}
+\label{sec:sql}
+
+Most analytics data lives in relational databases, and most transformation work
+follows a small number of recurring patterns. An analyst fluent in SQL and in the
+split-apply-combine idiom can answer the majority of business questions without
+leaving the data's home.
+
+\subsection{SQL Fundamentals for Analysts}
+
+SQL is a \emph{declarative} language: you describe the result you want, and the
+database's query planner decides how to compute it. The core of analytical SQL is
+a handful of clauses.
+
+\begin{lstlisting}[language=SQL]
+SELECT   region,
+         COUNT(*)          AS n_orders,
+         SUM(amount)       AS revenue,
+         AVG(amount)       AS avg_order
+FROM     orders
+WHERE    order_date >= '2026-01-01'   -- filter rows before grouping
+GROUP BY region                       -- one output row per region
+HAVING   SUM(amount) > 100000         -- filter groups after aggregating
+ORDER BY revenue DESC;
+\end{lstlisting}
+
+The logical order of evaluation is worth memorizing because it is \emph{not} the
+written order: \texttt{FROM} and \texttt{JOIN} first, then \texttt{WHERE}, then
+\texttt{GROUP BY} and aggregation, then \texttt{HAVING}, then \texttt{SELECT},
+finally \texttt{ORDER BY} and \texttt{LIMIT}. This is why \texttt{WHERE} cannot
+reference an aggregate (it runs before aggregation) while \texttt{HAVING} can.
+
+\textbf{Joins} combine rows from multiple tables on a matching key:
+
+\begin{lstlisting}[language=SQL]
+SELECT   c.customer_id, c.name, o.order_id, o.amount
+FROM     customers AS c
+LEFT JOIN orders   AS o
+       ON c.customer_id = o.customer_id;   -- keep all customers,
+                                           -- NULLs where no order
+\end{lstlisting}
+
+An \texttt{INNER JOIN} keeps only matching rows; \texttt{LEFT JOIN} keeps all
+rows of the left table (filling unmatched right-side columns with
+\texttt{NULL}); \texttt{FULL OUTER JOIN} keeps unmatched rows from both. Choosing
+the wrong join is a leading cause of silently dropped or duplicated records---if
+a customer has three orders, an inner join produces three rows for that customer,
+which will double- or triple-count any customer-level quantity.
+
+\textbf{Window functions} compute across a set of rows related to the current row
+\emph{without} collapsing them, which plain \texttt{GROUP BY} cannot do. They are
+the analyst's power tool for rankings, running totals, and period-over-period
+comparisons.
+
+\begin{lstlisting}[language=SQL]
+SELECT   customer_id,
+         order_date,
+         amount,
+         SUM(amount) OVER (PARTITION BY customer_id
+                           ORDER BY order_date)      AS running_total,
+         ROW_NUMBER() OVER (PARTITION BY customer_id
+                            ORDER BY order_date)     AS order_seq,
+         amount - LAG(amount) OVER (PARTITION BY customer_id
+                                    ORDER BY order_date) AS delta
+FROM     orders;
+\end{lstlisting}
+
+Here \texttt{PARTITION BY} defines the group, \texttt{ORDER BY} the sequence
+within it, and functions such as \texttt{SUM}, \texttt{ROW\_NUMBER}, \texttt{RANK},
+and \texttt{LAG}/\texttt{LEAD} operate over that window. Because the individual
+rows survive, window functions let you attach a group-level or neighbor-relative
+value to every record---a running total beside each order, or each order's change
+from the previous one.
+
+\subsection{The Split-Apply-Combine Paradigm}
+
+Hadley Wickham named the pattern behind an enormous fraction of data work:
+\emph{split} the data into groups, \emph{apply} a function to each group, and
+\emph{combine} the results. SQL's \texttt{GROUP BY}, pandas' \texttt{groupby},
+R's \texttt{dplyr}, and Spark's aggregations are all incarnations of this one
+idea.
+
+\begin{lstlisting}[language=Python]
+# pandas: revenue statistics per region (split-apply-combine)
+summary = (
+    orders
+    .groupby("region")            # split
+    .agg(                          # apply
+        n_orders=("amount", "size"),
+        revenue=("amount", "sum"),
+        avg_order=("amount", "mean"),
+    )
+    .reset_index()                 # combine
+)
+\end{lstlisting}
+
+Recognizing this pattern lets you translate a question fluidly across tools and
+reason about cost: the split defines the grain of the answer, the apply must be a
+function that reduces (or transforms) each group, and the combine reassembles a
+tidy result.
+
+\subsection{Tidy Data}
+
+Wickham's \textbf{tidy data} principles give a standard shape that downstream
+tools expect:
+
+\begin{enumerate}
+  \item Each \textbf{variable} forms a column.
+  \item Each \textbf{observation} forms a row.
+  \item Each \textbf{type of observational unit} forms a table.
+\end{enumerate}
+
+Messy data violates these---values stored in column \emph{headers} (a column per
+month), multiple variables crammed into one column (``25M'' mixing age and sex),
+or a single observation split across rows. The cure is reshaping between
+\emph{wide} and \emph{long} formats (a ``melt''/``pivot'' or ``gather''/``spread''
+pair). Long format---one row per observation, with a key column naming the
+variable and a value column holding it---is the lingua franca of the grammar of
+graphics and of most statistical modeling, because it lets a single variable
+(color, facet, $x$-axis) map cleanly onto any dimension.
+
+\begin{keyidea}
+Get your data tidy first: one variable per column, one observation per row. Most
+of the friction in analysis and plotting comes from data that is not tidy, and
+almost every tool downstream assumes that it is.
+\end{keyidea}
+
+\section{Communicating Results}
+\label{sec:communicate}
+
+An analysis that no one understands or trusts changes no decision. Communication
+is not a decorative final step but the phase where value is actually realized,
+and it deserves the same rigor as the modeling.
+
+\subsection{Storytelling with Data}
+
+Effective analytical communication follows a narrative arc, not a data dump. Lead
+with the \emph{so what}---the decision at stake and the recommendation---before
+the supporting detail; a busy audience reads top-down and may never reach the
+appendix. Tailor depth to the audience: an executive needs the conclusion and its
+business consequence, a fellow analyst needs the method and its caveats. Use each
+chart to make one point, annotate it with the takeaway rather than leaving the
+reader to infer it, and state uncertainty honestly---a recommendation hedged with
+its risks is more credible, and more useful, than false confidence. Cognitive
+load is the enemy: every gratuitous number, color, and gridline is a small tax on
+the reader's attention.
+
+\subsection{Dashboards}
+
+A \textbf{dashboard} is a monitoring instrument: a curated, usually
+self-updating set of metrics that answers recurring questions at a glance. Good
+dashboards are opinionated---they show the few metrics that matter, arranged by
+importance, with clear definitions and appropriate context (a number is
+meaningless without a comparison: versus target, versus last period, versus a
+benchmark). The failure mode is the sprawling ``everything'' dashboard that
+answers no question in particular and is quietly abandoned. Distinguish a
+\emph{monitoring} dashboard (is the business healthy today?) from an
+\emph{exploratory} tool (why did metric X move?); conflating the two produces
+something that serves neither.
+
+\subsection{Reproducible Reports}
+
+A result you cannot regenerate is a result you cannot defend. \textbf{Reproducible
+reports} weave code, output, and prose into a single document that regenerates end
+to end from raw data---realized by literate-programming tools such as Jupyter
+notebooks, R Markdown, and Quarto. The discipline that supports them:
+
+\begin{itemize}
+  \item \textbf{Version control} (git) for code, so every figure traces to the
+        code that made it.
+  \item \textbf{Pinned environments} (recorded package versions, containers) so
+        the analysis runs identically tomorrow.
+  \item \textbf{Scripted, not manual, transformations}---no undocumented
+        hand-edits in a spreadsheet that no one can reproduce or audit.
+  \item \textbf{Documented data provenance and cleaning decisions}, so a reviewer
+        can see and question every judgment call.
+\end{itemize}
+
+Reproducibility is not bureaucratic overhead; it is what separates analysis from
+anecdote. When a stakeholder challenges a number six months later---and they
+will---the reproducible report answers in minutes what an ad-hoc analysis cannot
+answer at all.
+
+\begin{keyidea}
+The goal of analytics is a better decision, not a prettier chart. Lead with the
+recommendation, quantify the uncertainty, and make every step reproducible. If
+the work cannot be rerun and cannot be understood, it cannot be trusted.
+\end{keyidea}
+
+\section*{Chapter Summary}
+
+This chapter traced the arc from raw data to defensible decision. We framed the
+analytics lifecycle as an iterative loop and distinguished the descriptive,
+diagnostic, predictive, and prescriptive tiers of ambition. We saw that a
+variable's measurement scale governs which statistics are meaningful, and built a
+vocabulary of descriptive summaries---emphasizing robust alternatives (median,
+IQR, MAD) that survive contamination. Exploratory data analysis, in the Tukey
+spirit, taught us to interrogate distributions and relationships while guarding
+against correlation-causation confusion, Simpson's paradox, and reflexive outlier
+deletion. On visualization, the grammar of graphics gave a principled way to map
+data to marks, and a catalog of pitfalls warned us how charts deceive. The
+inference section armed us against sampling bias, the misuse of $p$-values, and
+the multiplicity problem, insisting throughout on effect sizes, uncertainty, and
+adequate power. We surveyed correlation measures matched to relationship type,
+then turned practical: SQL, split-apply-combine, and tidy data as the daily
+mechanics, and storytelling, dashboards, and reproducible reports as the means by
+which analysis finally changes a decision. The unifying discipline is skepticism
+toward one's own conclusions---the habit that, more than any single technique,
+separates reliable analytics from persuasive nonsense.

@@ -1,0 +1,224 @@
+\chapter{Worked Problems}
+\label{ch:problems}
+
+This appendix collects worked problems that reinforce the theory of
+Part~III. Each problem states a question, then gives a full solution. Attempt
+each before reading the solution.
+
+\section{Bias--Variance Decomposition}
+\label{prob:bias-variance}
+
+\paragraph{Problem.}
+Given a supervised learning problem where the true data-generating process is
+$f(x)$ and the learned model $\hat{f}(x)$ estimates it, express the mean squared
+error (MSE) of the learned model as a sum of bias, variance, and irreducible
+error. That is, prove
+\[
+\E\!\left[\left(y - \hat{f}(x)\right)^2\right]
+= \text{Bias}^2(\hat{f}(x)) + \Var(\hat{f}(x)) + \sigma^2,
+\]
+where $y = f(x) + \varepsilon$ with $\E[\varepsilon]=0$ and
+$\Var(\varepsilon) = \sigma^2$, and $\varepsilon$ is independent of the training
+data (so of $\hat f$).
+
+\paragraph{Solution.}
+Write $y = f(x) + \varepsilon$ and insert $\pm \E[\hat f(x)]$:
+\[
+y - \hat f(x) = \big(f(x) - \E[\hat f(x)]\big) + \big(\E[\hat f(x)] - \hat f(x)\big) + \varepsilon.
+\]
+Square and take expectations. The three squared terms give, respectively,
+$\text{Bias}^2 = (\E[\hat f(x)] - f(x))^2$, the variance
+$\Var(\hat f(x)) = \E[(\hat f(x) - \E[\hat f(x)])^2]$, and $\sigma^2$. All three
+cross terms vanish:
+\begin{itemize}
+  \item $\E[\hat f(x) - \E[\hat f(x)]] = 0$ kills the cross term between bias and
+        variance (bias is constant);
+  \item $\varepsilon$ has mean zero and is independent of $\hat f$, so its cross
+        terms with the bias and variance terms vanish.
+\end{itemize}
+Hence
+\[
+\E\!\left[\left(y - \hat{f}(x)\right)^2\right]
+= \underbrace{\big(\E[\hat f(x)] - f(x)\big)^2}_{\text{Bias}^2}
++ \underbrace{\E\big[(\hat f(x) - \E[\hat f(x)])^2\big]}_{\Var(\hat f(x))}
++ \underbrace{\sigma^2}_{\text{irreducible}}.
+\]
+\qed
+
+\section{Regularization and the Bias--Variance Tradeoff}
+\label{prob:ridge-bias-variance}
+
+\paragraph{Problem.}
+Consider ridge-regularized linear regression with penalty $\lambda$. Explain how
+increasing $\lambda$ affects the bias and variance of the estimator.
+
+\paragraph{Solution.}
+The ridge objective is
+\[
+J(\theta) = \frac{1}{2m}\sum_{i=1}^m (y_i - \vect{x}_i\T\theta)^2 + \frac{\lambda}{2}\norm{\theta}_2^2,
+\]
+with closed-form solution
+\[
+\hat\theta_{\text{ridge}} = (X\T X + \lambda I)^{-1} X\T \vect{y}.
+\]
+As $\lambda$ increases, the estimator is shrunk toward $\vect{0}$: the
+$(X\T X + \lambda I)^{-1}$ factor damps the influence of the data, so the
+estimate becomes \emph{less} sensitive to the particular training sample---its
+\textbf{variance decreases}. But because the estimator is pulled away from the
+unbiased OLS solution toward zero, its \textbf{bias increases}. At $\lambda = 0$
+we recover OLS (minimum bias, maximum variance among linear estimators); as
+$\lambda \to \infty$, $\hat\theta \to \vect{0}$ (maximum bias, zero variance).
+The optimal $\lambda$ minimizes the sum $\text{Bias}^2 + \Var$ and is chosen by
+cross-validation. This is the bias--variance tradeoff of
+Section~\ref{sec:bias-variance} made concrete.
+\qed
+
+\section{Sample Complexity via VC Dimension}
+\label{prob:pac}
+
+\paragraph{Problem.}
+Let $\mathcal{H}$ be a hypothesis class with VC dimension $d$, used to learn a
+binary classifier in the PAC framework. Show that a sample size of order
+\[
+m = O\!\left( \frac{1}{\epsilon^2}\Big( d \log \tfrac{1}{\epsilon} + \log \tfrac{1}{\delta} \Big) \right)
+\]
+suffices to guarantee, with probability at least $1-\delta$, that the learned
+hypothesis has generalization error within $\epsilon$.
+
+\paragraph{Solution.}
+Fix a hypothesis $h$. By Hoeffding's inequality, for a bounded $[0,1]$ loss,
+\[
+\Prob\big( \abs{R(h) - \hat R_S(h)} \ge \epsilon \big) \le 2\exp(-2 m \epsilon^2).
+\]
+To control \emph{all} hypotheses simultaneously we take a union bound. For an
+infinite class we cannot union over $|\mathcal H|$ directly; instead the
+Sauer--Shelah lemma bounds the number of distinct labelings ($\emph{growth
+function}$) of $m$ points by $O(m^d)$ when the VC dimension is $d$. The union
+bound over these effective hypotheses gives
+\[
+\Prob\big( \exists h \in \mathcal H : \abs{R(h) - \hat R_S(h)} \ge \epsilon \big)
+\;\lesssim\; m^{d}\, \exp(-2 m \epsilon^2).
+\]
+Requiring the right-hand side to be at most $\delta$ and taking logarithms,
+\[
+d \log m - 2 m \epsilon^2 \le \log \delta,
+\]
+and solving for $m$ (absorbing the mild $\log m$ dependence) yields
+\[
+m \;=\; O\!\left( \frac{1}{\epsilon^2}\Big( d \log \tfrac{1}{\epsilon} + \log \tfrac{1}{\delta} \Big) \right).
+\]
+Thus the sample complexity grows linearly in the VC dimension $d$ and as
+$1/\epsilon^2$ in the target accuracy---the formal statement that richer
+hypothesis classes need more data to learn reliably.
+\qed
+
+\begin{remark}
+The exact constants and the precise form of the $\log$ factors vary across
+textbook treatments (the ``realizable'' vs.\ ``agnostic'' settings give
+$1/\epsilon$ vs.\ $1/\epsilon^2$ dependence). The essential and robust
+conclusion is the linear dependence on the capacity $d$.
+\end{remark}
+
+\section{Deriving the Logistic-Regression Gradient}
+\label{prob:logistic-gradient}
+
+\paragraph{Problem.}
+For binary logistic regression with $\sigma(z) = 1/(1+e^{-z})$, predictions
+$\hat y_i = \sigma(\vect{x}_i\T\theta)$, and the cross-entropy loss
+\[
+\mathcal{L}(\theta) = -\frac{1}{m}\sum_{i=1}^m \Big[ y_i \log \hat y_i + (1-y_i)\log(1-\hat y_i)\Big],
+\]
+show that the gradient is
+\[
+\nabla_\theta \mathcal{L}(\theta) = \frac{1}{m}\sum_{i=1}^m (\hat y_i - y_i)\,\vect{x}_i.
+\]
+
+\paragraph{Solution.}
+Use the identity $\sigma'(z) = \sigma(z)(1-\sigma(z))$. For a single example,
+let $z_i = \vect{x}_i\T\theta$ so $\hat y_i = \sigma(z_i)$ and
+$\partial z_i / \partial \theta = \vect{x}_i$. The per-example loss is
+$\ell_i = -[y_i \log \hat y_i + (1-y_i)\log(1-\hat y_i)]$. Then
+\[
+\frac{\partial \ell_i}{\partial \hat y_i}
+= -\frac{y_i}{\hat y_i} + \frac{1-y_i}{1-\hat y_i}
+= \frac{\hat y_i - y_i}{\hat y_i (1 - \hat y_i)}.
+\]
+Multiplying by $\partial \hat y_i/\partial z_i = \hat y_i(1-\hat y_i)$ collapses
+the denominator:
+\[
+\frac{\partial \ell_i}{\partial z_i} = \hat y_i - y_i,
+\qquad
+\frac{\partial \ell_i}{\partial \theta} = (\hat y_i - y_i)\,\vect{x}_i.
+\]
+Averaging over the $m$ examples gives the stated gradient. Note the elegant
+result: the gradient has the same ``error times input'' form as linear
+regression, a consequence of pairing the sigmoid with the cross-entropy loss.
+\qed
+
+\section{Why the Softmax Pairs with Cross-Entropy}
+\label{prob:softmax}
+
+\paragraph{Problem.}
+For a $K$-class classifier with logits $z_k$, softmax probabilities
+$p_k = e^{z_k}/\sum_j e^{z_j}$, and one-hot target $y$, show that the gradient of
+the cross-entropy loss $\mathcal{L} = -\sum_k y_k \log p_k$ with respect to the
+logits is $\partial \mathcal{L}/\partial z_k = p_k - y_k$.
+
+\paragraph{Solution.}
+First, the softmax Jacobian is $\partial p_k / \partial z_j = p_k(\delta_{kj} - p_j)$,
+where $\delta_{kj}$ is the Kronecker delta. Then
+\[
+\frac{\partial \mathcal{L}}{\partial z_j}
+= -\sum_k y_k \frac{1}{p_k}\frac{\partial p_k}{\partial z_j}
+= -\sum_k y_k (\delta_{kj} - p_j)
+= -y_j + p_j \sum_k y_k .
+\]
+Since $y$ is one-hot, $\sum_k y_k = 1$, giving
+$\partial \mathcal{L}/\partial z_j = p_j - y_j$. Again the gradient is simply
+predicted-minus-target, which is why this pairing is numerically and
+conceptually clean.
+\qed
+
+\section{Convexity of the Ridge Objective}
+\label{prob:convexity}
+
+\paragraph{Problem.}
+Show that the ridge objective
+$J(\theta) = \norm{X\theta - \vect y}_2^2 + \lambda \norm{\theta}_2^2$ is convex,
+and strictly convex for $\lambda > 0$.
+
+\paragraph{Solution.}
+$J$ is twice differentiable with Hessian
+\[
+\nabla^2 J(\theta) = 2 X\T X + 2\lambda I.
+\]
+$X\T X$ is positive semidefinite (for any $\vect v$,
+$\vect v\T X\T X \vect v = \norm{X\vect v}_2^2 \ge 0$), so $\nabla^2 J \succeq 2\lambda I$.
+A twice-differentiable function is convex iff its Hessian is positive
+semidefinite everywhere; here it is, so $J$ is convex. For $\lambda > 0$,
+$\nabla^2 J \succeq 2\lambda I \succ 0$ is positive \emph{definite}, so $J$ is
+strictly (indeed strongly) convex, guaranteeing a unique global minimizer---the
+closed-form ridge solution of Problem~\ref{prob:ridge-bias-variance}.
+\qed
+
+\section{KL Divergence Is Nonnegative}
+\label{prob:kl}
+
+\paragraph{Problem.}
+Show that $\KL(p \,\|\, q) = \sum_x p(x)\log\frac{p(x)}{q(x)} \ge 0$ for any two
+distributions $p, q$, with equality iff $p = q$.
+
+\paragraph{Solution.}
+Because $-\log$ is strictly convex, apply Jensen's inequality to the random
+variable $q(X)/p(X)$ under $p$:
+\[
+\KL(p\|q) = \E_p\!\left[-\log \frac{q(X)}{p(X)}\right]
+\;\ge\; -\log \E_p\!\left[\frac{q(X)}{p(X)}\right]
+= -\log \sum_x p(x)\frac{q(x)}{p(x)}
+= -\log \sum_x q(x) = -\log 1 = 0.
+\]
+Strict convexity of $-\log$ makes Jensen's inequality strict unless
+$q(X)/p(X)$ is constant $p$-almost surely, i.e.\ unless $p = q$. Hence
+$\KL(p\|q) \ge 0$ with equality iff $p=q$. This nonnegativity underlies the
+evidence lower bound (ELBO) used throughout Chapter~\ref{ch:bayesian}.
+\qed

@@ -1,0 +1,961 @@
+\chapter{Data Preprocessing and Feature Engineering}
+\label{ch:preprocessing}
+
+\section{Why Preprocessing Dominates Real Machine Learning}
+
+There is a persistent gap between how machine learning is taught and how it is
+practiced. In courses and textbooks, the data arrives clean: a tidy matrix
+$\vect{X} \in \R^{n \times d}$ of features and a vector $\vect{y}$ of labels,
+ready to be fed to an algorithm whose properties we then analyze. In practice,
+the data arrives as a mess of CSV exports, database dumps, log files,
+free-text fields, timestamps in three different time zones, categorical codes
+whose meaning is documented only in someone's memory, and a generous sprinkling
+of missing values, duplicates, and outright errors.
+
+Practitioners routinely report that the majority of their time on a modeling
+project---often cited informally as somewhere between 60\% and 80\%---is spent
+not on choosing or tuning models but on acquiring, cleaning, transforming, and
+validating data. Whether or not the exact percentage is right for any given
+project, the qualitative claim is uncontroversial: \emph{the data pipeline,
+not the estimator, is where most real ML work happens, and where most real ML
+failures originate.}
+
+\begin{keyidea}
+Garbage in, garbage out. No learning algorithm can extract a signal that the
+data does not contain, and every algorithm will faithfully reproduce the
+biases, leaks, and errors that the data does contain. The single highest-value
+skill in applied machine learning is not model selection; it is building a
+correct, leak-free, reproducible path from raw data to model input.
+\end{keyidea}
+
+This chapter is about that path. We treat preprocessing and feature
+engineering as a first-class engineering discipline with its own principles,
+failure modes, and best practices. The through-line of the entire chapter is a
+single concept---\emph{data leakage}---which we will return to repeatedly and
+treat in depth in Section~\ref{sec:leakage}. Almost every preprocessing
+technique can be applied either correctly or in a way that silently leaks
+information from the future or from the test set into training, producing
+models that look spectacular in validation and fail in production.
+
+\subsection{A mental model: fit on train, apply everywhere}
+
+Before diving into techniques, internalize one organizing principle. Every
+transformation we discuss falls into one of two categories:
+
+\begin{itemize}
+  \item \textbf{Stateless} transformations depend only on the current row:
+  taking the logarithm of a value, extracting the day-of-week from a timestamp,
+  computing the ratio of two columns. These are always safe to apply row by row.
+  \item \textbf{Stateful} (learned) transformations estimate parameters from a
+  \emph{collection} of rows: the mean and standard deviation used for
+  standardization, the category-to-integer map for encoding, the imputation
+  value for missing data, the vocabulary for text features. These parameters
+  must be \emph{estimated from training data only} and then applied unchanged
+  to validation, test, and production data.
+\end{itemize}
+
+The \texttt{fit}/\texttt{transform} distinction in scikit-learn encodes exactly
+this idea: \texttt{fit} learns parameters from data, \texttt{transform} applies
+them. The recurring sin of applied ML is to \texttt{fit} on the whole dataset
+before splitting, thereby leaking information. Keep this model in mind
+throughout.
+
+\section{Handling Missing Data}
+\label{sec:missing}
+
+Missing values are ubiquitous. A sensor drops out, a user skips a survey
+question, a field is optional, two databases are joined and some keys do not
+match. How we handle missingness can matter as much as the model we choose, and
+the correct approach depends critically on \emph{why} the data is missing.
+
+\subsection{The MCAR/MAR/MNAR taxonomy}
+
+Rubin's classic taxonomy classifies missingness mechanisms by how the
+probability of a value being missing relates to the data. Let $\vect{X}$ be the
+complete data, partitioned into observed and missing parts
+$\vect{X}_{\text{obs}}$ and $\vect{X}_{\text{mis}}$, and let $\vect{M}$ be the
+missingness indicator matrix ($M_{ij}=1$ if entry $(i,j)$ is missing).
+
+\begin{definition}[Missing Completely At Random, MCAR]
+The data is MCAR if the probability of missingness is independent of all data,
+observed or not:
+\[
+\Prob(\vect{M} \mid \vect{X}_{\text{obs}}, \vect{X}_{\text{mis}}) = \Prob(\vect{M}).
+\]
+Example: a lab machine randomly fails to record a reading due to a transient
+electrical glitch unrelated to the sample.
+\end{definition}
+
+\begin{definition}[Missing At Random, MAR]
+The data is MAR if missingness depends only on \emph{observed} values:
+\[
+\Prob(\vect{M} \mid \vect{X}_{\text{obs}}, \vect{X}_{\text{mis}})
+   = \Prob(\vect{M} \mid \vect{X}_{\text{obs}}).
+\]
+Example: older patients are less likely to report their income, but given age
+(which we observe), missingness of income does not depend on the income value
+itself.
+\end{definition}
+
+\begin{definition}[Missing Not At Random, MNAR]
+The data is MNAR if missingness depends on the unobserved value itself, even
+after conditioning on observed data:
+\[
+\Prob(\vect{M} \mid \vect{X}_{\text{obs}}, \vect{X}_{\text{mis}})
+   \text{ depends on } \vect{X}_{\text{mis}}.
+\]
+Example: high earners systematically decline to report income \emph{because} it
+is high. Here the missingness carries information about the missing value.
+\end{definition}
+
+\begin{remark}
+The names are unfortunate: ``MAR'' does not mean the data is missing randomly in
+the colloquial sense. The distinction that matters is \emph{what} the
+missingness depends on. MCAR is the strongest assumption and is rarely exactly
+true; MAR is the workhorse assumption that justifies most principled imputation
+methods; MNAR is the hardest case and generally cannot be handled by imputation
+alone, because the information needed to correct the bias is precisely the
+information that is missing.
+\end{remark}
+
+You usually cannot \emph{prove} which mechanism holds from data alone---MNAR in
+particular is untestable without external information. But you can reason about
+it from domain knowledge, and you can test whether missingness correlates with
+observed features (evidence against MCAR).
+
+\subsection{Deletion}
+
+The simplest strategy is to drop data.
+
+\begin{itemize}
+  \item \textbf{Listwise deletion} (complete-case analysis) removes any row with
+  a missing value. This is unbiased under MCAR but discards data and can remove
+  a large fraction of rows if missingness is spread across many columns. Under
+  MAR or MNAR it can introduce bias.
+  \item \textbf{Column deletion} drops features that are mostly missing (say,
+  $>60$--$80\%$ missing). Reasonable when a column is nearly empty, but beware:
+  the \emph{fact} that a value is missing may itself be predictive (see
+  missingness indicators below).
+\end{itemize}
+
+Deletion is defensible when data is plentiful and missingness is rare and
+plausibly MCAR. It is dangerous when missingness is common or informative.
+
+\subsection{Imputation}
+
+Imputation fills in missing values with estimates. The methods form a ladder of
+increasing sophistication.
+
+\paragraph{Simple (univariate) imputation.} Replace missing entries in a column
+with a summary statistic computed from the observed values in \emph{that}
+column:
+\begin{itemize}
+  \item \textbf{Mean} for roughly symmetric numeric data.
+  \item \textbf{Median} for skewed numeric data or data with outliers (robust).
+  \item \textbf{Mode} (most frequent value) for categorical data.
+  \item \textbf{Constant} (e.g.\ $0$, or a sentinel like \texttt{"Missing"})
+  when absence has a specific meaning.
+\end{itemize}
+Simple imputation is fast and stable but has two well-known costs: it
+\emph{shrinks variance} (all imputed values are identical) and \emph{distorts
+relationships} between features. It treats each column in isolation.
+
+\paragraph{$k$-nearest-neighbors imputation.} Impute a missing entry from the
+values of its $k$ most similar rows, using a distance computed over the
+non-missing features. This preserves multivariate structure better than mean
+imputation but is sensitive to the distance metric, requires scaling first, and
+scales poorly to large datasets.
+
+\paragraph{Iterative / MICE imputation.} Multiple Imputation by Chained
+Equations (MICE), and its single-imputation cousin implemented in scikit-learn
+as \texttt{IterativeImputer}, models each feature with missing values as a
+function of the other features. The algorithm cycles: hold all-but-one column
+fixed, regress the target column on the others using the observed rows, predict
+the missing entries, then move to the next column, iterating until convergence.
+
+Genuine MICE goes further: it draws \emph{multiple} completed datasets that
+reflect imputation uncertainty, fits the downstream model on each, and pools the
+results (Rubin's rules). This propagates the uncertainty of imputation into
+final estimates---something single imputation cannot do, since it pretends the
+imputed values are known exactly.
+
+\paragraph{Model-based imputation.} Train any predictive model (e.g.\ a random
+forest, as in \texttt{missForest}) to predict each incomplete feature from the
+others. This is flexible and can capture nonlinearities, at the cost of compute
+and the risk of overfitting the imputation model.
+
+\subsection{Missingness indicators}
+
+A powerful and underused technique: for each feature with informative
+missingness, add a binary indicator column $\mathbb{1}[\text{value is missing}]$
+\emph{in addition to} imputing the value. If missingness is MNAR or otherwise
+predictive (e.g.\ a patient with no cholesterol reading may simply never have
+been tested, which correlates with health status), the indicator lets the model
+learn from the pattern of absence itself.
+
+\begin{example}[Missingness as signal]
+In a loan-default dataset, the field ``years at current employer'' is missing
+far more often for defaulters. Mean-imputing alone erases this. Adding an
+\texttt{employer\_missing} indicator lets a downstream classifier recover the
+signal, often improving performance substantially.
+\end{example}
+
+\subsection{Pitfalls}
+
+\begin{keyidea}
+\textbf{Fit imputers on training data only.} The imputation statistics (means,
+medians, kNN reference rows, regression coefficients) are learned parameters.
+Computing the mean over the entire dataset---including the test set---before
+splitting leaks information. Always \texttt{fit} the imputer on the training
+fold and \texttt{transform} the validation/test folds with those frozen values.
+\end{keyidea}
+
+Other traps:
+\begin{itemize}
+  \item Imputing before splitting for cross-validation biases every fold.
+  \item Using mean imputation and then reporting artificially low variance or
+  spuriously confident coefficients.
+  \item Silently coercing a categorical sentinel (\texttt{-1}, \texttt{999},
+  \texttt{"NA"}) as if it were a real numeric value.
+  \item Forgetting that ``missing'' can be encoded in many ways in raw data:
+  empty string, \texttt{NULL}, \texttt{NaN}, whitespace, \texttt{-1},
+  \texttt{9999}. Detect and normalize these first.
+\end{itemize}
+
+\section{Outliers and Noise}
+\label{sec:prep-outliers}
+
+An \emph{outlier} is an observation that deviates markedly from the rest of the
+data. Outliers may be genuine (a real, rare event), or erroneous (a data-entry
+mistake, a sensor fault, a unit mix-up). The right treatment depends on which,
+and on the downstream model's sensitivity.
+
+\subsection{Detection}
+
+\paragraph{$z$-score.} For roughly Gaussian data, flag points whose
+standardized value exceeds a threshold:
+\[
+z_i = \frac{x_i - \bar{x}}{s}, \qquad \text{flag if } \abs{z_i} > 3.
+\]
+Simple, but the mean $\bar{x}$ and standard deviation $s$ are themselves
+inflated by outliers, so a single extreme point can mask others (masking
+effect). A robust variant uses the median and the median absolute deviation
+(MAD):
+\[
+z_i^{\text{robust}} = \frac{x_i - \operatorname{median}(x)}{1.4826 \cdot \operatorname{MAD}}.
+\]
+
+\paragraph{Interquartile range (IQR).} Let $Q_1$ and $Q_3$ be the first and
+third quartiles and $\text{IQR} = Q_3 - Q_1$. Tukey's rule flags points outside
+\[
+[\,Q_1 - 1.5\,\text{IQR},\; Q_3 + 1.5\,\text{IQR}\,].
+\]
+This is distribution-free and robust; it underlies the whiskers of a box plot.
+
+\paragraph{Isolation Forest.} A model-based, multivariate detector. It builds an
+ensemble of random trees that recursively split the feature space on random
+features at random thresholds. Anomalies are ``few and different'' and therefore
+get isolated in fewer splits---they have shorter average path lengths from the
+root. The anomaly score is derived from the expected path length. Isolation
+Forest scales well to high dimensions and does not assume any distribution.
+
+\paragraph{Local Outlier Factor (LOF).} A density-based detector. LOF compares
+the local density of a point to the local densities of its neighbors; a point in
+a much sparser region than its neighbors gets a high LOF score. Unlike global
+methods, LOF finds \emph{local} outliers---points anomalous relative to their
+neighborhood even if not globally extreme.
+
+\begin{remark}
+$z$-score and IQR are univariate: they inspect one feature at a time and miss
+outliers that are anomalous only in combination (e.g.\ height 150\,cm and weight
+120\,kg are each plausible, but together unusual). Isolation Forest and LOF are
+multivariate and catch such cases.
+\end{remark}
+
+\subsection{Treatment: winsorizing and robust methods}
+
+Once detected, options include:
+\begin{itemize}
+  \item \textbf{Remove} the offending rows---only if you are confident they are
+  errors, and document it.
+  \item \textbf{Winsorize / clip}: cap values at a percentile (e.g.\ clip
+  everything below the 1st and above the 99th percentile to those bounds). This
+  keeps the row but limits the influence of the extreme value.
+  \item \textbf{Transform}: a log or square-root transform compresses long right
+  tails so extreme values are no longer extreme (Section~\ref{sec:scaling}).
+  \item \textbf{Use robust models/losses}: models fit with the Huber loss or
+  quantile loss, or tree-based models, are far less sensitive to outliers than
+  ordinary least squares. Sometimes the best ``treatment'' is to change the
+  model rather than the data.
+\end{itemize}
+
+\subsection{When to keep versus remove}
+
+\begin{keyidea}
+Do not delete outliers reflexively. In fraud detection, network-intrusion
+detection, rare-disease diagnosis, and equipment-failure prediction, the
+outliers \emph{are the signal}---removing them destroys the very phenomenon you
+are modeling. Delete only values you can justify as errors; otherwise prefer
+clipping, transformation, or robust methods, and always analyze what you are
+about to discard.
+\end{keyidea}
+
+\section{Feature Scaling and Normalization}
+\label{sec:scaling}
+
+Many algorithms are sensitive to the \emph{scale} of features. If one feature
+ranges over $[0,1]$ and another over $[0, 10^6]$, a distance-based method will
+be dominated by the large-scale feature, and a gradient-based optimizer will see
+a badly conditioned loss surface. Scaling puts features on comparable footing.
+
+\subsection{Standardization (z-score scaling)}
+
+Subtract the mean and divide by the standard deviation, per feature:
+\[
+x' = \frac{x - \mu}{\sigma},
+\]
+where $\mu$ and $\sigma$ are estimated on the training set. The result has mean
+$0$ and unit variance. This is the default choice for algorithms that assume
+roughly centered, comparably scaled inputs: linear and logistic regression with
+regularization, SVMs, k-means, PCA, and neural networks.
+
+\subsection{Min-max scaling}
+
+Rescale to a fixed range, usually $[0,1]$:
+\[
+x' = \frac{x - x_{\min}}{x_{\max} - x_{\min}}.
+\]
+Useful when you need bounded inputs (e.g.\ pixel intensities, or inputs to a
+sigmoid). Its weakness is extreme sensitivity to outliers: a single huge value
+sets $x_{\max}$ and squashes everything else toward $0$.
+
+\subsection{Robust scaling}
+
+Center by the median and scale by the IQR:
+\[
+x' = \frac{x - \operatorname{median}(x)}{Q_3 - Q_1}.
+\]
+Because the median and IQR are robust statistics, this scaling is largely
+unaffected by outliers---preferable to standardization when heavy tails or
+extreme values are present.
+
+\subsection{Max-abs scaling}
+
+Divide by the maximum absolute value so each feature lands in $[-1, 1]$ without
+shifting the center:
+\[
+x' = \frac{x}{\max_i \abs{x_i}}.
+\]
+This preserves sparsity (zeros stay zeros), which makes it the natural choice
+for sparse data such as TF-IDF matrices, where centering would destroy the
+sparse structure.
+
+\begin{table}[t]
+\centering
+\caption{Common scaling methods at a glance.}
+\begin{tabular}{@{}llll@{}}
+\toprule
+Method & Formula & Robust to outliers? & Preserves sparsity? \\
+\midrule
+Standardization & $(x-\mu)/\sigma$ & No & No \\
+Min-max & $(x-x_{\min})/(x_{\max}-x_{\min})$ & No & No \\
+Robust & $(x-\text{med})/\text{IQR}$ & Yes & No \\
+Max-abs & $x/\max\abs{x}$ & No & Yes \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Nonlinear transforms: log, power, Box-Cox, Yeo-Johnson}
+
+Scaling is linear; it does not change the \emph{shape} of a distribution. When a
+feature is heavily skewed, a nonlinear transform can make it more symmetric,
+stabilize variance, and linearize relationships.
+
+\paragraph{Log transform.} For positive, right-skewed data (incomes, counts,
+prices), $x' = \log(x)$ or $\log(1+x)$ compresses the long right tail. Widely
+used and easy to interpret (differences become ratios).
+
+\paragraph{Box-Cox.} A parametric family for strictly positive data:
+\[
+x^{(\lambda)} =
+\begin{cases}
+\dfrac{x^{\lambda} - 1}{\lambda}, & \lambda \neq 0,\\[2mm]
+\log x, & \lambda = 0,
+\end{cases}
+\]
+with $\lambda$ chosen (by maximum likelihood) to make the result as Gaussian as
+possible. Requires $x > 0$.
+
+\paragraph{Yeo-Johnson.} A generalization of Box-Cox that also handles zero and
+negative values, making it the more broadly applicable ``power transform.'' Use
+it when data can be non-positive but you still want a variance-stabilizing,
+Gaussianizing transform.
+
+\subsection{When scaling is needed---and when it is not}
+
+\begin{keyidea}
+\textbf{Distance-based and gradient-based models need scaling; tree-based models
+do not.} k-NN, k-means, SVMs with RBF kernels, PCA, and any model trained by
+gradient descent (linear/logistic regression, neural networks) are all affected
+by feature scale. Decision trees, random forests, and gradient-boosted trees
+split on one feature at a time using thresholds, so they are \emph{invariant to
+monotone rescaling}---scaling them is harmless but pointless.
+\end{keyidea}
+
+As always: estimate the scaler's parameters ($\mu$, $\sigma$, $x_{\min}$,
+$\lambda$, \ldots) on the training set only, then apply the frozen transform to
+validation and test data.
+
+\section{Encoding Categorical Variables}
+\label{sec:encoding}
+
+Most models require numeric input, yet real data is full of categories: country,
+product type, browser, diagnosis code. Encoding turns categories into numbers---
+and the choice of encoding interacts strongly with cardinality (the number of
+distinct values) and with the risk of leakage.
+
+\subsection{One-hot encoding}
+
+Represent a categorical variable with $K$ levels as $K$ (or $K-1$) binary
+columns, exactly one of which is $1$. This makes no ordinal assumption and works
+well for low-cardinality nominal variables. Downsides: it explodes
+dimensionality for high-cardinality features, produces sparse matrices, and
+cannot represent categories unseen at training time (decide in advance how to
+handle unknowns).
+
+\subsection{Ordinal encoding}
+
+Map each category to an integer $0, 1, 2, \ldots$. Appropriate \emph{only} when
+the categories have a genuine order (e.g.\ \texttt{low} $<$ \texttt{medium} $<$
+\texttt{high}) and the integer spacing is meaningful. Applying ordinal encoding
+to a nominal variable (e.g.\ mapping countries to arbitrary integers) imposes a
+false order and can mislead linear and distance-based models---though trees
+tolerate it better.
+
+\subsection{Target (mean) encoding}
+
+Replace each category with a statistic of the target computed over rows in that
+category---typically the mean of $y$:
+\[
+\text{enc}(c) = \frac{1}{\abs{\{i : x_i = c\}}} \sum_{i: x_i = c} y_i .
+\]
+This is compact (one column) and often powerful for high-cardinality features.
+But it is also the classic leakage trap.
+
+\begin{keyidea}
+\textbf{Target encoding leaks the label unless done carefully.} If you compute
+the category means using each row's \emph{own} target, the encoding smuggles the
+answer into the feature and validation looks fantastic while production
+collapses. Prevent this with (a) computing encodings only on training data, (b)
+\emph{out-of-fold} encoding (encode each training row using target statistics
+from the \emph{other} folds), and (c) smoothing toward the global mean for rare
+categories:
+\[
+\text{enc}(c) = \frac{n_c \,\bar{y}_c + m\,\bar{y}}{n_c + m},
+\]
+where $n_c$ is the count of category $c$, $\bar{y}_c$ its target mean, $\bar{y}$
+the global mean, and $m$ a smoothing strength.
+\end{keyidea}
+
+\subsection{Frequency and count encoding}
+
+Replace a category with how often it appears. Cheap, one-dimensional, and
+sometimes surprisingly useful (frequency can proxy for popularity or
+reliability). It does not use the target, so it avoids target leakage, but it
+can collide (two different categories with equal frequency become
+indistinguishable).
+
+\subsection{Hashing (the hashing trick)}
+
+Apply a hash function to the category string and take the result modulo a fixed
+number of buckets $B$, producing a fixed-width representation regardless of
+cardinality. Memory is bounded and unseen categories are handled gracefully. The
+cost is hash \emph{collisions} (distinct categories mapping to the same bucket)
+and loss of interpretability. Good for very high-cardinality, streaming, or
+memory-constrained settings.
+
+\subsection{Embeddings for high cardinality}
+
+For features with thousands or millions of levels (user IDs, product IDs, words),
+learn a dense, low-dimensional vector per category, trained jointly with the
+model (as in the embedding layers of neural networks, or entity embeddings for
+tabular deep learning). Embeddings place \emph{similar} categories near each
+other in the learned space and share statistical strength across levels. They
+require a model that can learn them and enough data to do so.
+
+\begin{table}[t]
+\centering
+\caption{Choosing a categorical encoding.}
+\begin{tabular}{@{}lll@{}}
+\toprule
+Encoding & Best for & Main risk \\
+\midrule
+One-hot & Low-cardinality nominal & Dimensionality blow-up \\
+Ordinal & Genuinely ordered categories & False order if nominal \\
+Target/mean & High-cardinality, strong signal & Target leakage \\
+Frequency & Popularity proxy & Collisions \\
+Hashing & Very high cardinality, streaming & Hash collisions \\
+Embeddings & Huge cardinality, deep models & Needs data + a model \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Feature Engineering}
+\label{sec:feateng}
+
+Feature engineering is the craft of constructing input representations that make
+the learning problem easier. A good feature encodes domain knowledge the model
+would otherwise have to discover from scratch (or could never discover). While
+deep learning has automated feature learning in vision, speech, and language,
+\emph{on tabular data feature engineering remains decisive}, and it is where
+domain expertise pays off most.
+
+\subsection{Interactions and polynomial features}
+
+Linear models see each feature in isolation; they cannot represent ``the effect
+of dosage depends on body weight'' unless you give them the product
+$x_{\text{dose}} \cdot x_{\text{weight}}$. \textbf{Interaction features}
+(products of two or more features) and \textbf{polynomial features} (powers
+$x, x^2, x^3, \ldots$ and cross terms) let linear models capture curvature and
+interactions. Beware the combinatorial explosion: degree-$d$ polynomials over
+$p$ features create $O(p^d)$ terms, inviting overfitting and demanding
+regularization. Tree ensembles discover interactions automatically, so explicit
+interaction terms help them less.
+
+\subsection{Binning and discretization}
+
+Convert a continuous variable into discrete bins: equal-width, equal-frequency
+(quantile), or supervised bins chosen to separate the target. Binning can
+capture nonlinear effects for linear models, tame outliers, and improve
+interpretability (``age group''). It also discards information within each bin,
+so use it deliberately.
+
+\subsection{Date/time and cyclical features}
+
+Raw timestamps are nearly useless to a model. Decompose them into meaningful
+parts: year, month, day-of-month, day-of-week, hour, is-weekend, is-holiday,
+days-since-event, and so on. These expose seasonality and trend the model can
+exploit.
+
+A subtlety: features like hour (0--23) or month (1--12) are \emph{cyclical}---
+hour 23 is adjacent to hour 0, but a naive integer encoding places them maximally
+far apart. Encode cyclicity with sine and cosine pairs:
+\[
+x_{\sin} = \sin\!\left(\frac{2\pi\, t}{T}\right), \qquad
+x_{\cos} = \cos\!\left(\frac{2\pi\, t}{T}\right),
+\]
+where $T$ is the period (24 for hours, 12 for months, 7 for weekdays). The pair
+places the values on a circle so that adjacent times are close in feature space.
+
+\begin{example}[Cyclical hour encoding]
+Hours 23 and 0 map to $(\sin\tfrac{2\pi\cdot 23}{24},\cos\tfrac{2\pi\cdot 23}{24})
+\approx (-0.26, 0.97)$ and $(0, 1)$---nearly identical, correctly capturing that
+11\,pm and midnight are adjacent, whereas the raw integers 23 and 0 differ by 23.
+\end{example}
+
+\subsection{Text features}
+
+Free text needs conversion to numbers. Classical approaches:
+\begin{itemize}
+  \item \textbf{Bag-of-words}: one column per vocabulary term, counting
+  occurrences per document. Ignores order; produces high-dimensional sparse
+  vectors.
+  \item \textbf{$n$-grams}: treat contiguous sequences of $n$ tokens as terms
+  (``New York'' as a bigram), recovering some local order at the cost of a much
+  larger vocabulary.
+  \item \textbf{TF-IDF}: down-weight terms that appear in many documents and
+  up-weight rare, discriminative ones. The term-frequency--inverse-document-
+  frequency weight for term $t$ in document $d$ is
+  \[
+  \text{tfidf}(t,d) = \text{tf}(t,d)\cdot \log\!\frac{N}{1 + \text{df}(t)},
+  \]
+  where $\text{tf}$ is the term count in $d$, $N$ is the number of documents, and
+  $\text{df}(t)$ the number of documents containing $t$.
+\end{itemize}
+Modern practice increasingly replaces these with learned word/sentence
+embeddings and transformer representations (covered in the NLP chapters), but
+bag-of-words and TF-IDF remain strong, cheap, interpretable baselines.
+
+\begin{keyidea}
+The TF-IDF \emph{vocabulary} and IDF weights are learned parameters. Fit the
+vectorizer on the training documents only; applying training IDF weights to test
+documents (and dropping unseen terms) is the leak-free way. Fitting the
+vectorizer on the full corpus before splitting is leakage.
+\end{keyidea}
+
+\subsection{Aggregations for relational data}
+
+Real problems often involve one-to-many relationships: a customer has many
+transactions, a patient has many visits. To build a per-customer feature row you
+must \emph{aggregate} the child table: count of transactions, mean/sum/max
+amount, standard deviation, time since last transaction, number of distinct
+merchants, and so on. These aggregate features frequently carry the bulk of
+predictive power in relational settings.
+
+\begin{keyidea}
+Aggregations are a prime source of \emph{temporal leakage}. When predicting an
+event at time $t$, every aggregate must be computed using only data available
+strictly before $t$. Aggregating over a customer's \emph{entire} history---
+including transactions that occurred after the prediction point---leaks the
+future. Enforce time-windowed aggregations.
+\end{keyidea}
+
+\section{Feature Selection}
+\label{sec:selection}
+
+More features are not always better. Irrelevant and redundant features add
+noise, increase variance, slow training, and hurt interpretability---the
+manifestation of the curse of dimensionality. Feature selection seeks a small
+subset that retains predictive power. Methods fall into three families.
+
+\subsection{Filter methods}
+
+Rank features by a statistic computed independently of any model, then keep the
+top ones. Fast and model-agnostic.
+\begin{itemize}
+  \item \textbf{Correlation} (Pearson) with the target for numeric features;
+  simple but only detects linear dependence.
+  \item \textbf{Mutual information}: measures general (including nonlinear)
+  dependence between feature and target,
+  \[
+  I(X;Y) = \sum_{x,y} \Prob(x,y)\,\log\frac{\Prob(x,y)}{\Prob(x)\,\Prob(y)}
+         = \KL\!\big(\Prob(x,y)\,\|\,\Prob(x)\Prob(y)\big).
+  \]
+  \item \textbf{Chi-square test} of independence between a categorical feature
+  and a categorical target.
+\end{itemize}
+Filters are cheap but evaluate features one at a time, so they miss features that
+are useful only in combination and may keep redundant features that are each
+individually correlated with the target.
+
+\subsection{Wrapper methods}
+
+Use the model itself to score feature subsets, searching the space of subsets.
+\begin{itemize}
+  \item \textbf{Recursive Feature Elimination (RFE)}: train the model, rank
+  features by importance, drop the weakest, and repeat.
+  \item \textbf{Forward selection}: start empty and add the feature that most
+  improves validation performance, one at a time.
+  \item \textbf{Backward elimination}: start with all features and remove the
+  least useful one at a time.
+\end{itemize}
+Wrappers account for feature interactions and target the actual model, but are
+computationally expensive (many model fits) and can overfit the selection to the
+validation set---use cross-validation and, ideally, a held-out set.
+
+\subsection{Embedded methods}
+
+Selection happens \emph{during} model training.
+\begin{itemize}
+  \item \textbf{L1 (Lasso) regularization} adds a penalty
+  $\lambda \norm{\vect{w}}_1$ that drives many coefficients exactly to zero,
+  performing selection and fitting simultaneously.
+  \item \textbf{Tree-based importances}: random forests and gradient boosting
+  provide feature-importance scores (impurity decrease or, better,
+  permutation importance) usable for selection.
+\end{itemize}
+Embedded methods are a good default: cheaper than wrappers, more model-aware than
+filters.
+
+\subsection{Relevance versus redundancy}
+
+\begin{keyidea}
+A good feature subset is both \emph{relevant} (each feature carries signal about
+the target) and \emph{non-redundant} (features are not near-duplicates of each
+other). Two features each strongly correlated with the target may be nearly
+identical to one another, so keeping both adds cost without adding information.
+Criteria such as minimum-redundancy-maximum-relevance (mRMR) balance the two.
+\end{keyidea}
+
+\section{Dimensionality Reduction as Preprocessing}
+\label{sec:dimred}
+
+Feature selection keeps a subset of the original features; \emph{dimensionality
+reduction} constructs a smaller set of new features as combinations of the
+originals. The canonical linear method is Principal Component Analysis (PCA),
+which projects data onto the orthogonal directions of maximal variance; we treat
+it in depth in a later chapter and only note its preprocessing role here.
+
+As preprocessing, PCA can decorrelate features and reduce dimension before a
+downstream model. \textbf{PCA whitening} goes a step further: after projecting
+onto the principal components, it rescales each component to unit variance, so
+the transformed features are uncorrelated with identity covariance. This can
+help models that assume isotropic inputs.
+
+\begin{remark}
+Reduce dimension when features are numerous and correlated, when you face the
+curse of dimensionality, or when you need to visualize or compress. Do
+\emph{not} reduce reflexively: PCA components are linear mixtures of the
+originals and are hard to interpret, PCA is unsupervised (it maximizes variance,
+not relevance to $y$, so it can discard a low-variance but highly predictive
+direction), and, like every learned transform, its loadings must be fit on
+training data only.
+\end{remark}
+
+\section{Handling Imbalanced Data}
+\label{sec:imbalance}
+
+In many important problems---fraud, rare disease, defaults, click-through---the
+positive class is a tiny fraction of the data. A classifier can reach 99.9\%
+accuracy by always predicting ``negative'' while being useless. Class imbalance
+is partly an evaluation problem (use precision, recall, F1, PR-AUC rather than
+accuracy) and partly a preprocessing problem.
+
+At the preprocessing stage, resampling rebalances the training set:
+\begin{itemize}
+  \item \textbf{Random undersampling} discards majority-class examples. Fast, but
+  throws away data.
+  \item \textbf{Random oversampling} duplicates minority examples. Uses all data
+  but can overfit to the repeated points.
+  \item \textbf{SMOTE} (Synthetic Minority Over-sampling Technique) creates new
+  synthetic minority examples by interpolating between a minority point and its
+  minority neighbors, mitigating the duplication problem. Variants (Borderline-
+  SMOTE, ADASYN) focus synthesis near the decision boundary.
+\end{itemize}
+
+\begin{keyidea}
+\textbf{Resample only the training data, and only after splitting.} Oversampling
+before the train/test split can place near-duplicates (or SMOTE interpolations)
+in both sets, so the model is effectively tested on data it has seen---a leak
+that inflates metrics dramatically. Inside cross-validation, resampling must
+happen \emph{inside} each fold. Also: never resample the test set; it must
+reflect the true, imbalanced distribution.
+\end{keyidea}
+
+Resampling is not the only lever. Class weights, threshold tuning, and
+loss-function modifications such as focal loss are often preferable and are
+discussed among the special topics; resampling is simply the preprocessing-stage
+tool.
+
+\section{Data Leakage: The Cardinal Sin}
+\label{sec:leakage}
+
+We have flagged leakage throughout this chapter; now we treat it head-on. Data
+leakage is the use, during training, of information that will not be legitimately
+available at prediction time. It is the most common and most damaging mistake in
+applied machine learning precisely because it is \emph{invisible in
+validation}---leaked models look excellent right up until they meet production,
+where the leaked information is absent and performance collapses.
+
+\begin{keyidea}
+\textbf{Data leakage is the single most important pitfall in applied machine
+learning.} If your model's validation performance seems too good to be true, it
+almost certainly is, and leakage is the first thing to suspect. A leak-free
+pipeline that scores modestly is worth far more than a leaky one that scores
+spectacularly.
+\end{keyidea}
+
+\subsection{Target leakage}
+
+A feature contains information about the target that would not be available at
+prediction time---often because it is a consequence or proxy of the target.
+
+\begin{example}[Target leakage]
+A model predicting whether a patient has a disease includes the feature
+``medication prescribed for that disease.'' The medication is prescribed
+\emph{because} of the diagnosis, so it is a near-perfect predictor---but it is
+unavailable before diagnosis, which is exactly when we want to predict. The model
+appears near-perfect offline and is worthless in deployment. Other classic
+culprits: a ``account\_closed\_date'' feature when predicting churn, or including
+a post-outcome timestamp.
+\end{example}
+
+The remedy is to ask, for every feature: \emph{was this value known, in this
+form, strictly before the moment of prediction?} If not, drop it.
+
+\subsection{Train-test contamination}
+
+Information from the validation/test set influences training. The most common
+form is fitting a stateful transform on the whole dataset before splitting:
+computing scaling statistics, imputation values, feature-selection scores,
+encoders, or PCA loadings over all the data lets the test set influence the
+training pipeline.
+
+\begin{example}[Contamination via preprocessing]
+You standardize the full dataset using the global mean and standard deviation,
+then split into train and test. The scaling parameters now depend on test-set
+values, so information about the test distribution has leaked into training. The
+fix: split first, fit the scaler on the training set, and transform the test set
+with those frozen parameters.
+\end{example}
+
+Duplicates that straddle the split (the same record appearing in train and test)
+are another contamination route, as is oversampling before splitting
+(Section~\ref{sec:imbalance}).
+
+\subsection{Temporal leakage}
+
+In any problem with a time dimension, using future information to predict the
+past is temporal leakage. It arises from random (rather than time-ordered)
+splits in time series, from aggregations over the full history
+(Section~\ref{sec:feateng}), and from features computed with functions that peek
+ahead (a rolling statistic centered on the current point rather than trailing).
+
+\begin{example}[Temporal leakage]
+Forecasting next month's sales, you include a ``12-month moving average''
+computed with a window centered on the target month---so it already contains the
+value you are trying to predict. Or you split a time series randomly, training on
+December and testing on the previous June; the model has implicitly seen the
+future.
+\end{example}
+
+\subsection{How to prevent leakage}
+
+\begin{enumerate}
+  \item \textbf{Split first, always.} Perform the train/test (and CV) split
+  before \emph{any} statistic is computed from the data.
+  \item \textbf{Fit transforms on training data only.} Every stateful
+  transform---imputer, scaler, encoder, vectorizer, feature selector, PCA,
+  resampler---is \texttt{fit} on training data and merely \texttt{transform}s
+  the rest.
+  \item \textbf{Use pipelines.} Encapsulate the full sequence of transforms plus
+  the estimator so that cross-validation re-fits every step inside each fold
+  automatically (Section~\ref{sec:pipelines}).
+  \item \textbf{Respect time.} Use time-based splits and trailing-only features
+  for temporal data.
+  \item \textbf{Audit features.} For each feature, verify it is available at
+  prediction time and is not a proxy for the target.
+  \item \textbf{Distrust suspiciously good results.} Near-perfect validation
+  scores are a red flag, not a cause for celebration.
+\end{enumerate}
+
+\section{Building Preprocessing Pipelines}
+\label{sec:pipelines}
+
+The practices above are hard to follow by hand and easy to get wrong. A
+\emph{pipeline} chains transforms and a final estimator into a single object with
+a single \texttt{fit}/\texttt{predict} interface. When you call \texttt{fit} on
+the pipeline, each transform's \texttt{fit\_transform} runs in sequence on the
+training data; when you call \texttt{predict}, each transform's
+\texttt{transform} (using the parameters learned at fit time) runs on new data.
+This structure makes the fit-on-train/apply-everywhere discipline automatic and
+prevents the contamination described above.
+
+\subsection{Why fit/transform separation matters}
+
+\begin{keyidea}
+The \texttt{fit}/\texttt{transform} split is the mechanism that prevents leakage.
+\texttt{fit} learns parameters from training data; \texttt{transform} applies
+frozen parameters. When a pipeline is placed inside cross-validation, the entire
+preprocessing chain is re-fit on each training fold and only \texttt{transform}s
+the held-out fold---so leakage is impossible by construction. This is the single
+strongest argument for using pipelines rather than preprocessing data in ad hoc
+scripts.
+\end{keyidea}
+
+\subsection{Column-wise processing}
+
+Real datasets mix numeric and categorical columns needing different treatment. A
+\emph{column transformer} routes each subset of columns through its own
+sub-pipeline (e.g.\ impute-then-scale for numeric columns, impute-then-one-hot
+for categorical columns) and concatenates the results, all within the same
+fit/transform framework.
+
+\begin{lstlisting}[language=Python]
+from sklearn.pipeline import Pipeline
+from sklearn.compose import ColumnTransformer
+from sklearn.impute import SimpleImputer
+from sklearn.preprocessing import StandardScaler, OneHotEncoder
+from sklearn.linear_model import LogisticRegression
+from sklearn.model_selection import cross_val_score
+
+numeric = ["age", "income", "balance"]
+categorical = ["country", "product"]
+
+numeric_pipe = Pipeline([
+    ("impute", SimpleImputer(strategy="median")),
+    ("scale",  StandardScaler()),
+])
+categorical_pipe = Pipeline([
+    ("impute", SimpleImputer(strategy="most_frequent")),
+    ("onehot", OneHotEncoder(handle_unknown="ignore")),
+])
+
+preprocess = ColumnTransformer([
+    ("num", numeric_pipe, numeric),
+    ("cat", categorical_pipe, categorical),
+])
+
+model = Pipeline([
+    ("prep", preprocess),
+    ("clf",  LogisticRegression(max_iter=1000)),
+])
+
+# Every transform is re-fit inside each CV fold: no leakage.
+scores = cross_val_score(model, X, y, cv=5, scoring="roc_auc")
+\end{lstlisting}
+
+The key property of this code is not brevity but \emph{correctness}: because the
+imputers, scaler, and encoder live inside the pipeline, \texttt{cross\_val\_score}
+re-fits them on each fold's training portion and applies them to the held-out
+portion. No statistic ever crosses from validation into training.
+
+\section{Data Splitting Strategies}
+\label{sec:splitting}
+
+Everything above presumes a correct split of data into training, validation, and
+test sets. The split must mirror how the model will actually be used; the wrong
+split silently biases every downstream estimate of performance.
+
+\subsection{Random splitting}
+
+Shuffle and partition rows at random (e.g.\ 70/15/15 train/val/test). Appropriate
+when rows are independent and identically distributed. It is the wrong choice
+whenever rows are grouped or ordered in time.
+
+\subsection{Stratified splitting}
+
+Preserve the class proportions in every split. Essential for imbalanced
+classification and for small datasets, where a naive random split might place too
+few (or zero) minority examples in a fold. Stratification can also be applied to
+a binned continuous target.
+
+\subsection{Group splitting}
+
+When rows cluster into groups that must not be split across train and test---
+multiple visits per patient, multiple photos per user, multiple readings per
+device---use group-aware splitting so that all rows for a given group land on the
+same side. Otherwise the model can memorize group-specific quirks and be
+``tested'' on the same groups it trained on, a subtle leak that inflates scores.
+
+\subsection{Time-based splitting}
+
+For temporal data, split by time: train on the past, validate/test on the future,
+never the reverse. A random split would let the model train on future data and
+test on the past, leaking information (Section~\ref{sec:leakage}). For repeated
+evaluation, use a rolling or expanding-window scheme (fit on
+$[t_0, t_k]$, test on $[t_k, t_{k+1}]$, then advance), which respects temporal
+order at every step.
+
+\begin{table}[t]
+\centering
+\caption{Choosing a splitting strategy.}
+\begin{tabular}{@{}ll@{}}
+\toprule
+Data characteristic & Strategy \\
+\midrule
+i.i.d.\ rows & Random \\
+Imbalanced / small classification & Stratified \\
+Grouped rows (patients, users, devices) & Group-aware \\
+Time series / temporal target & Time-based (rolling/expanding) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{Summary}
+
+Preprocessing and feature engineering are where applied machine learning is won
+or lost. We surveyed the taxonomy of missing data (MCAR/MAR/MNAR) and the ladder
+of imputation methods, outlier detection and robust treatment, scaling and
+nonlinear transforms and which models need them, the spectrum of categorical
+encodings and their cardinality/leakage trade-offs, the craft of engineering
+interactions, temporal, cyclical, text, and aggregate features, the three
+families of feature selection, dimensionality reduction as preprocessing,
+resampling for imbalance, and finally the correct splitting strategies.
+
+Binding all of these together is one principle. Every learned transformation must
+be fit on training data only and applied unchanged to everything else, and the
+cleanest way to guarantee this is to encapsulate the whole preprocessing sequence
+in a pipeline that is re-fit inside every cross-validation fold. Master leakage
+prevention and the fit/transform discipline, and most of the subtle, hard-to-
+debug failures of real ML projects simply never occur.

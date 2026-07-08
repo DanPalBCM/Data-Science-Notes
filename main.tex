@@ -1,0 +1,159 @@
+%==============================================================
+%  Foundations of Data Science, Analytics, and AI
+%  A Study Guide and Reference
+%  Author: Daniel Palacios
+%==============================================================
+\documentclass[11pt,openany]{book}
+
+% ---- Encoding & fonts -------------------------------------------------
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+
+% ---- Math -------------------------------------------------------------
+\usepackage{amsmath, amsfonts, amssymb, amsthm}
+\usepackage{mathtools}
+\usepackage{bm}
+
+% ---- Graphics, color, tables -----------------------------------------
+\usepackage{graphicx}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{array}
+\usepackage{longtable}
+
+% ---- Layout -----------------------------------------------------------
+\usepackage[margin=1in]{geometry}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{parskip}
+\usepackage{emptypage}
+
+% ---- Code listings ----------------------------------------------------
+\usepackage{listings}
+
+% ---- Hyperlinks (load late) ------------------------------------------
+\usepackage[colorlinks=true,linkcolor=NavyBlue,citecolor=NavyBlue,%
+            urlcolor=NavyBlue,linktoc=all]{hyperref}
+\definecolor{NavyBlue}{RGB}{0,51,102}
+\definecolor{codegray}{RGB}{240,240,240}
+\definecolor{codegreen}{RGB}{0,100,0}
+
+% ---- Listings style ---------------------------------------------------
+\lstset{
+  basicstyle=\ttfamily\small,
+  backgroundcolor=\color{codegray},
+  keywordstyle=\color{NavyBlue}\bfseries,
+  commentstyle=\color{codegreen}\itshape,
+  breaklines=true,
+  frame=single,
+  numbers=left,
+  numberstyle=\tiny,
+  showstringspaces=false,
+  captionpos=b,
+  language=Python
+}
+
+% ---- Theorem environments --------------------------------------------
+\theoremstyle{definition}
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{example}{Example}[chapter]
+\newtheorem{remark}{Remark}[chapter]
+
+\theoremstyle{plain}
+\newtheorem{theorem}{Theorem}[chapter]
+\newtheorem{lemma}{Lemma}[chapter]
+\newtheorem{proposition}{Proposition}[chapter]
+\newtheorem{corollary}{Corollary}[chapter]
+
+% ---- A "key idea" callout (no extra packages; robust to display math,
+%      lists, and page breaks since it avoids a tabular wrapper) --------
+\newenvironment{keyidea}
+  {\par\medskip\noindent
+   \begin{list}{}{%
+     \setlength{\leftmargin}{1.2em}\setlength{\rightmargin}{1.2em}%
+     \setlength{\topsep}{0pt}\setlength{\parsep}{0pt}}%
+   \item[]\itshape
+   \noindent\textbf{\textup{$\blacktriangleright$ Key idea.}}\ \ignorespaces}
+  {\end{list}\par\medskip}
+
+% ---- Convenience macros ----------------------------------------------
+\newcommand{\E}{\mathbb{E}}
+\newcommand{\Prob}{\mathbb{P}}
+\newcommand{\R}{\mathbb{R}}
+\newcommand{\Var}{\operatorname{Var}}
+\newcommand{\Cov}{\operatorname{Cov}}
+\newcommand{\argmin}{\operatorname*{arg\,min}}
+\newcommand{\argmax}{\operatorname*{arg\,max}}
+\newcommand{\norm}[1]{\left\lVert #1 \right\rVert}
+\newcommand{\abs}[1]{\left\lvert #1 \right\rvert}
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\T}{^{\top}}
+\newcommand{\KL}{D_{\mathrm{KL}}}
+
+% ---- Header / footer --------------------------------------------------
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[LE]{\nouppercase{\leftmark}}
+\fancyhead[RO]{\nouppercase{\rightmark}}
+\fancyfoot[C]{\thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+
+% ---- Title ------------------------------------------------------------
+\title{\Huge\bfseries Foundations of Data Science,\\ Analytics, and Artificial Intelligence\\[0.4cm]
+       \large A Study Guide and Reference for Students, Analysts, and Practitioners}
+\author{Daniel Palacios}
+\date{}
+
+%==============================================================
+\begin{document}
+
+\frontmatter
+\maketitle
+
+\input{chapters/00_preface}
+
+\tableofcontents
+
+\mainmatter
+
+% ---- Part I: Mathematical Foundations ---------------------------------
+\part{Mathematical Foundations}
+\input{chapters/01_math_foundations}
+
+% ---- Part II: Data Analytics & Preprocessing --------------------------
+\part{Data Analytics and Preprocessing}
+\input{chapters/02_data_analytics}
+\input{chapters/03_data_preprocessing}
+
+% ---- Part III: Core Machine Learning Theory ---------------------------
+\part{Core Machine Learning Theory}
+\input{chapters/04_core_ml_theory}
+\input{chapters/05_model_evaluation}
+
+% ---- Part IV: Classical Algorithms ------------------------------------
+\part{Classical Machine Learning Algorithms}
+\input{chapters/06_classical_ml}
+\input{chapters/07_optimization}
+\input{chapters/08_probabilistic_bayesian}
+
+% ---- Part V: Deep Learning --------------------------------------------
+\part{Deep Learning}
+\input{chapters/09_deep_learning}
+
+% ---- Part VI: Applied & Special Topics --------------------------------
+\part{Applied and Special Topics}
+\input{chapters/10_special_topics}
+\input{chapters/11_engineering}
+
+% ---- Part VII: Frontier AI --------------------------------------------
+\part{Frontier Topics in Artificial Intelligence}
+\input{chapters/12_frontier_ai}
+
+% ---- Appendix ---------------------------------------------------------
+\appendix
+\part{Appendices}
+\input{chapters/13_problems}
+
+\end{document}
